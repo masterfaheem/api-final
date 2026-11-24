@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-concurrency: { group: deploy-crm, cancel-in-progress: false }
+concurrency: { group: deploy-api, cancel-in-progress: false }
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -17,10 +17,14 @@ jobs:
           script: |
             set -e
             export PATH=$PATH:/usr/local/bin
-            cd /root/crm/crm
+            APP_DIR=/root/crm/api
+            cd "$APP_DIR"
             git fetch origin main
             git reset --hard origin/main
             npm ci || npm install
-            npm run build
-            pm2 restart technox-crm --update-env
+            # Restart the one PM2 app that runs from this folder (its name is
+            # looked up, so this works whatever the app is called in PM2).
+            APP_NAME=$(pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const dir=process.argv[1];const a=JSON.parse(s.slice(s.indexOf("["))).filter(p=>String(p.pm2_env.pm_cwd||"").replace(/\/+$/,"")===dir);if(a.length!==1){console.error("Expected 1 PM2 app running from "+dir+", found "+a.length);process.exit(1)}console.log(a[0].name)})' "$APP_DIR")
+            echo "Restarting PM2 app: $APP_NAME"
+            pm2 restart "$APP_NAME" --update-env
             pm2 save
