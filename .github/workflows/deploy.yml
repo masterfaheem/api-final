@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-concurrency: { group: deploy-crm, cancel-in-progress: false }
+concurrency: { group: deploy-api, cancel-in-progress: false }
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -17,10 +17,10 @@ jobs:
           script: |
             set -e
             export PATH=$PATH:/usr/local/bin
-            cd /root/crm/crm
+            APP_DIR=/root/crm/api
+            cd "$APP_DIR"
             git fetch origin main
             git reset --hard origin/main
             npm ci || npm install
-            npm run build
-            pm2 restart technox-crm --update-env
+            pm2 restart technox-api --update-env
             pm2 save
