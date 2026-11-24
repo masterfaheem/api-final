@@ -42,6 +42,12 @@ export interface ValuationRules {
   autoApproveBelow: number;
   managerAbove: number;
   priceStaleDays: number;
+  /* 25 Nov 2026 (Faheem): the offer is a discount off a BASIS price.
+     stock  = we have this model: our purchase price, minus best..worst %
+     market = we don't: the lowest market sale price, minus best..worst %
+     Mint condition gets the best (smallest) discount, rough the worst;
+     the grades in between are spread evenly. Team-editable in the CRM. */
+  basisDiscount: { stock: { best: number; worst: number }; market: { best: number; worst: number } };
 }
 
 export const DEFAULT_VALUATION_RULES: ValuationRules = {  margins: { default: 18, macbook: 14, gamingWorkstation: 22, olderThan8thGen: 25 },
@@ -68,6 +74,7 @@ export const DEFAULT_VALUATION_RULES: ValuationRules = {  margins: { default: 18
   autoApproveBelow: 60000,
   managerAbove: 150000,
   priceStaleDays: 30,
+  basisDiscount: { stock: { best: 10, worst: 25 }, market: { best: 30, worst: 40 } },
 };
 
 /* Doc §10 grades carry a 10–6/10 score (Mint 10, Excellent 9,
@@ -98,6 +105,20 @@ export interface ValuationInput {
   accessories?: ValuationAccessory[];
   isTradeIn?: boolean;
   photosComplete?: boolean;
+  /* 25 Nov 2026: what resalePrice is. "stock" = our purchase price of
+     this model, "market" = lowest market sale price. Absent = the
+     older v3 margin formula (kept for old stored estimates). */
+  basis?: ValuationBasis | null;
+  /* staff-only note on where the basis came from (product, source) */
+  basisNote?: string | null;
+}
+export type ValuationBasis = "stock" | "market";
+
+/* discount % for a grade inside a basis band: mint = best, rough = worst */
+const GRADE_POS: Record<ConditionGrade, number> = { mint: 0, excellent: 0.25, good: 0.5, fair: 0.75, rough: 1 };
+export function basisDiscountPercent(basis: ValuationBasis, grade: ConditionGrade, rules: ValuationRules): number {
+  const band = rules.basisDiscount[basis];
+  return Math.round((band.best + GRADE_POS[grade] * (band.worst - band.best)) * 100) / 100;
 }
 
 export interface ValuationResult {
@@ -123,6 +144,8 @@ export interface ValuationResult {
     issues: { key: ValuationIssue; amount: number }[]; issuesTotal: number;
     tradeInBonus: number; subtotal: number;
     point: number; low: number; high: number; rangePercent: number; validDays: number;
+    /* present only on basis-priced estimates (25 Nov 2026) */
+    basis?: ValuationBasis; basisPercent?: number; basisNote?: string | null;
   };
 }
 
@@ -146,17 +169,22 @@ export function valueTradeIn(input: ValuationInput, rules: ValuationRules = DEFA
 
   /* Margin: older than 8th gen wins over category (age is the
      bigger risk); otherwise MacBook 14%, gaming/workstation 22%,
-     business/other 18% (the default). */
+     business/other 18% (the default). With a basis (25 Nov 2026) the
+     condition-based basis discount replaces margin + condition, and
+     stock / demand do not move the price. */
   const gen = input.generation ?? null;
   const category = input.category ?? "other";
-  const marginPercent = gen != null && gen < 8
+  const basis: ValuationBasis | null = input.basis === "stock" || input.basis === "market" ? input.basis : null;
+  const basisGrade = input.condition ?? (input.conditionScore != null ? gradeFromScore(input.conditionScore) : "good");
+  const basisPercent = basis ? basisDiscountPercent(basis, basisGrade, rules) : null;
+  const marginPercent = basisPercent != null ? basisPercent : gen != null && gen < 8
     ? rules.margins.olderThan8thGen
     : category === "macbook" ? rules.margins.macbook
     : category === "gaming" || category === "workstation" ? rules.margins.gamingWorkstation
     : rules.margins.default;
 
-  const grade = input.condition ?? (input.conditionScore != null ? gradeFromScore(input.conditionScore) : "good");
-  const conditionFactor = rules.condition[grade];
+  const grade = basisGrade;
+  const conditionFactor = basis ? 1 : rules.condition[grade];
 
   const battery = input.batteryPercent ?? null;
   let batteryFactor = 1, batteryDeduction = 0;
@@ -169,12 +197,12 @@ export function valueTradeIn(input: ValuationInput, rules: ValuationRules = DEFA
   const stock = input.stockCount ?? null;
   /* Doc bands: 0–2 ×1.00, 3–5 ×0.97, 6–10 ×0.93, 10+ ×0.88.
      "10+" is read as 11+, so exactly 10 units sit in the 6–10 band. */
-  const stockFactor = stock == null ? 1 : stock <= 2 ? 1 : stock <= 5 ? rules.stock.band3 : stock <= 10 ? rules.stock.band6 : rules.stock.band11;
+  const stockFactor = basis || stock == null ? 1 : stock <= 2 ? 1 : stock <= 5 ? rules.stock.band3 : stock <= 10 ? rules.stock.band6 : rules.stock.band11;
 
   const days = input.daysToSell ?? null;
   /* Doc bands: <7 days ×1.03, 21–45 ×0.98, 45+ ×0.90. The 7–20 day
      gap is not in the doc — neutral ×1.00. 45+ starts at 45. */
-  const demandFactor = days == null ? 1 : days < 7 ? rules.demand.fast : days < 21 ? 1 : days < 45 ? rules.demand.slow : rules.demand.verySlow;
+  const demandFactor = basis || days == null ? 1 : days < 7 ? rules.demand.fast : days < 21 ? 1 : days < 45 ? rules.demand.slow : rules.demand.verySlow;
 
   const issues = [...new Set(input.issues ?? [])];
   const accessories = [...new Set(input.accessories ?? [])];
@@ -206,7 +234,9 @@ export function valueTradeIn(input: ValuationInput, rules: ValuationRules = DEFA
   /* Price freshness (doc §11: market prices from own sales +
      market checks; flagged if older than 30 days). */
   let priceAgeDays: number | null = null, priceStale = false;
-  if (input.resalePriceAsOf) {
+  /* our own purchase price is not a market price: no freshness check */
+  if (basis === "stock") { /* nothing to check */ }
+  else if (input.resalePriceAsOf) {
     const asOf = new Date(input.resalePriceAsOf);
     if (!Number.isNaN(asOf.getTime())) {
       priceAgeDays = Math.max(0, Math.floor((now.getTime() - asOf.getTime()) / 86400000));
@@ -239,13 +269,22 @@ export function valueTradeIn(input: ValuationInput, rules: ValuationRules = DEFA
   const accessoryLabel: Record<ValuationAccessory, string> = { charger: "Original charger" };
   const issueLabel: Record<ValuationIssue, string> = { screen_spots: "Screen spots", keys_not_working: "Keys not working", loose_hinge: "Loose hinge", battery_not_charging: "Battery not charging", speaker_mic: "Speaker/mic issue", other: "Other issue" };
   const step = (from: number, to: number) => (to === from ? "no change" : to < from ? `−${rs(from - to)}` : `+${rs(to - from)}`);
+  const basisLabel = basis === "stock" ? "our purchase price of this model" : "lowest market sale price";
+  const bandOf = basis ? rules.basisDiscount[basis] : null;
   const explanation = [
-    `Resale price: ${rs(input.resalePrice)}`,
-    `Margin ${marginPercent}% (${marginLabel}): ${step(input.resalePrice, afterMargin)}`,
-    `${grade[0].toUpperCase()}${grade.slice(1)} condition (×${conditionFactor}): ${step(afterMargin, afterCondition)}`,
+    ...(basis ? [
+      `Basis: ${basisLabel}: ${rs(input.resalePrice)}${input.basisNote ? ` (${input.basisNote})` : ""}`,
+      `${grade[0].toUpperCase()}${grade.slice(1)} condition, ${basis === "stock" ? "in-stock" : "market"} rule ${bandOf!.best}% to ${bandOf!.worst}%: ${marginPercent}% off, ${step(input.resalePrice, afterMargin)}`,
+    ] : [
+      `Resale price: ${rs(input.resalePrice)}`,
+      `Margin ${marginPercent}% (${marginLabel}): ${step(input.resalePrice, afterMargin)}`,
+      `${grade[0].toUpperCase()}${grade.slice(1)} condition (×${conditionFactor}): ${step(afterMargin, afterCondition)}`,
+    ]),
     `${batteryLabel}: ${step(afterCondition, afterBattery)}`,
-    `${stockLabel}: ${step(afterBattery, afterStock)}`,
-    `${demandLabel}: ${step(afterStock, afterDemand)}`,
+    ...(basis ? [] : [
+      `${stockLabel}: ${step(afterBattery, afterStock)}`,
+      `${demandLabel}: ${step(afterStock, afterDemand)}`,
+    ]),
     ...accessoriesList.map((a) => `${accessoryLabel[a.key]} included: +${rs(a.amount)}`),
     ...(accessoriesCapped ? [`Accessory bonus capped at ${rs(rules.accessoriesCap)}`] : []),
     ...issuesList.map((i) => `${issueLabel[i.key]}: −${rs(i.amount)}`),
@@ -265,6 +304,7 @@ export function valueTradeIn(input: ValuationInput, rules: ValuationRules = DEFA
       issues: issuesList, issuesTotal,
       tradeInBonus, subtotal, point, low, high,
       rangePercent: rules.rangePercent, validDays: rules.validDays,
+      ...(basis ? { basis, basisPercent: basisPercent!, basisNote: input.basisNote ?? null } : {}),
     },
   };
 }
@@ -284,5 +324,9 @@ export function resolveValuationRules(stored: Partial<ValuationRules>): Valuatio
     demand: { ...d.demand, ...(stored.demand ?? {}) },
     issues: { ...d.issues, ...(stored.issues ?? {}) },
     accessories: { ...d.accessories, ...(stored.accessories ?? {}) },
+    basisDiscount: {
+      stock: { ...d.basisDiscount.stock, ...(stored.basisDiscount?.stock ?? {}) },
+      market: { ...d.basisDiscount.market, ...(stored.basisDiscount?.market ?? {}) },
+    },
   };
 }

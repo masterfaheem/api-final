@@ -157,8 +157,10 @@ describe("server — Design v3.0", () => {
       /* PDF re-audit (CRITICAL): the unauthenticated estimate must
          never leak the valuation breakdown or the point — only the
          range + validUntil + approval (+ warnings when there are any). */
-      expect(b.low).toBe(58000);
-      expect(b.high).toBe(69000);
+      /* 25 Nov 2026: no model given, so the sale price is priced on the
+         market band (good = 35% off): point 54,500, range 50,000–58,000 */
+      expect(b.low).toBe(50000);
+      expect(b.high).toBe(58000);
       expect(b.point).toBeUndefined();
       expect(b.breakdown).toBeUndefined();
       expect(b.explanation).toBeUndefined();
@@ -166,8 +168,8 @@ describe("server — Design v3.0", () => {
       expect(new Date(b.validUntil).getTime() - Date.now()).toBeGreaterThan(6.9 * 86400000);
       expect(new Date(b.validUntil).getTime() - Date.now()).toBeLessThan(7.1 * 86400000);
       expect(b.approval).toBe("team");
-      /* the missing market-price date is still surfaced — as a warning line, not a field. */
-      expect(b.warnings).toEqual(expect.arrayContaining([expect.stringContaining("No market-price date given")]));
+      /* 25 Nov 2026: warnings are staff notes (market price age etc.) — never sent to the customer */
+      expect(b.warnings).toBeUndefined();
     });
     it("auto-approves a cheap, fully-photographed trade-in", async () => {
       const res = await app.inject({ method: "POST", url: "/trade-ins/estimate", payload: { resalePrice: 50000, condition: "mint", photosComplete: true } });
@@ -176,7 +178,8 @@ describe("server — Design v3.0", () => {
     it("flags a stale market price in warnings and rejects a bad resale price", async () => {
       const old = new Date(Date.now() - 40 * 86400000).toISOString();
       const res = await app.inject({ method: "POST", url: "/trade-ins/estimate", payload: { resalePrice: 85000, condition: "good", resalePriceAsOf: old } });
-      expect(res.json().warnings).toEqual(expect.arrayContaining([expect.stringContaining("40 days old")]));
+      expect(res.statusCode).toBe(200);
+      expect(res.json().warnings).toBeUndefined(); // staff-only since 25 Nov 2026
       const bad = await app.inject({ method: "POST", url: "/trade-ins/estimate", payload: { resalePrice: 0, condition: "good" } });
       expect(bad.statusCode).toBe(400);
     });
@@ -185,10 +188,10 @@ describe("server — Design v3.0", () => {
       tradeinRow.pictures = JSON.stringify(["/media/" + "a".repeat(24) + ".jpg", "/media/" + "b".repeat(24) + ".jpg", "/media/" + "c".repeat(24) + ".jpg", "/media/" + "d".repeat(24) + ".jpg"]);
       const res = await app.inject({ method: "POST", url: "/trade-ins/estimate", payload: { ...worked, tradeInId: 11, phone: "03001234567" } });
       expect(res.statusCode).toBe(200);
-      expect(res.json().low).toBe(58000);
-      expect(res.json().high).toBe(69000);
+      expect(res.json().low).toBe(50000);
+      expect(res.json().high).toBe(58000);
       expect(res.json().point).toBeUndefined();
-      expect(tradeinRow.v3_point).toBe(64000);
+      expect(tradeinRow.v3_point).toBe(54500);
       expect(tradeinRow.status).toBe("estimated");
     });
     it("refuses to attach an estimate to a submission with fewer than 2 photos", async () => {
@@ -213,13 +216,14 @@ describe("server — Design v3.0", () => {
       const admin = await app.inject({ method: "GET", url: "/admin/trade-ins", headers: auth });
       expect(admin.statusCode).toBe(200);
       const a = admin.json()[0];
-      expect(a.valuation.point).toBe(64000);
-      expect(a.valuation.breakdown.marginPercent).toBe(18);
-      expect(a.valuation.breakdown.afterDemand).toBe(62944);
+      expect(a.valuation.point).toBe(54500);
+      expect(a.valuation.breakdown.marginPercent).toBe(35);
+      expect(a.valuation.breakdown.basis).toBe("market");
+      expect(a.valuation.breakdown.afterDemand).toBe(53593);
       const mine = await app.inject({ method: "GET", url: "/account/trade-ins", headers: cust });
       expect(mine.statusCode).toBe(200);
       const m = mine.json()[0];
-      expect(m.valuation).toEqual({ low: 58000, high: 69000, validUntil: expect.any(String) });
+      expect(m.valuation).toEqual({ low: 50000, high: 58000, validUntil: expect.any(String) });
       expect(m.valuation.point).toBeUndefined();
       expect(m.valuation.breakdown).toBeUndefined();
       expect(m.reviewDueAt).toBeUndefined();
