@@ -1,0 +1,11 @@
+-- 014_tradein_upgrade_to.sql (QA Round 3 follow-up, 13 Nov 2026)
+-- "What would you like to upgrade to?" (upgradeTo) — the website
+-- trade-in form already sends it (RequestForm tradeInBody, QA-3
+-- P2-W6), but POST /trade-ins stripped it: its zod schema dropped
+-- unknown keys and tx_tradeins had no column for it, so the answer
+-- was lost on both the photo and no-photo paths. This adds the
+-- column; phase2.ts accepts + stores + returns it, and the CRM
+-- trade-in detail page shows it. A half-applied re-run is
+-- tolerated: migrate() treats duplicate-column errors as
+-- already-applied.
+ALTER TABLE tx_tradeins ADD COLUMN upgrade_to VARCHAR(200) NULL;
