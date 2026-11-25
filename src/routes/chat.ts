@@ -887,7 +887,7 @@ export async function chatRoutes(app: FastifyInstance) {
      guess. send=false only builds the PDF (download / WhatsApp / email
      from the CRM). */
   app.post("/admin/orders/:code/receipt", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
-    const a = await requirePerm(req, "orders.online", "dispatch.manage", "sales.payments", "inbox.reply");
+    const a = await requirePerm(req, "orders.online", "dispatch.manage", "orders.bill", "sales.payments", "inbox.reply");
     const { code } = z.object({ code: z.string().max(12) }).parse(req.params);
     const b = z.object({ send: z.boolean().default(true) }).parse(req.body ?? {});
     const [o] = await q<any[]>(
