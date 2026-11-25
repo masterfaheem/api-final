@@ -21,6 +21,9 @@ jobs:
             cd "$APP_DIR"
             git fetch origin main
             git reset --hard origin/main
-            npm ci || npm install
+            # 25 Nov 2026: reinstall packages only when package-lock.json
+            # changed (npm ci empties node_modules under the running API)
+            LOCK=$(sha256sum package-lock.json | cut -d' ' -f1)
+            if [ "$(cat .deps-stamp 2>/dev/null)" != "$LOCK" ]; then npm ci || npm install; echo "$LOCK" > .deps-stamp; fi
             pm2 restart technox-api --update-env
             pm2 save
