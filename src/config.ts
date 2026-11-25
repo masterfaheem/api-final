@@ -17,6 +17,9 @@ const schema = z.object({
   API_PORT: z.coerce.number().default(4000),
   APP_ENV: z.enum(["development", "test", "production"]).default("development"),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
+  /* 25 Nov 2026: the public website, for links sent to customers
+     (tracking, invoice). Set it when the site moves to technox.pk. */
+  WEBSITE_URL: z.string().default("https://web.masterfaheem.com"),
   /* P0-2 (QA 14 Nov 2026): env-gated EXTRA origins (comma-separated).
      Default EMPTY — production mein koi origin khud-ba-khud allow nahi
      hota. Localhost / 127.0.0.1 sirf tab allow hon jab deploy/QA env
