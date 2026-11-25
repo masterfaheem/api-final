@@ -11,7 +11,7 @@ import { AVAILABLE_SQL } from "../lib/stock.js";
 import { invalidateCatalogCache } from "./catalog.js";
 import { normalizePhone } from "../lib/text.js";
 import { accountFromRequest, pointsBalance, type AccountCtx } from "../lib/accounts.js";
-import { linkOrderToChat } from "../lib/chat.js";
+import { addMessage, linkOrderToChat } from "../lib/chat.js";
 import { couponDiscount, couponProblem, type CouponRow } from "../lib/coupons.js";
 import { getSetting, warrantyPrice } from "../lib/settings.js";
 
@@ -667,6 +667,68 @@ export async function orderRoutes(app: FastifyInstance) {
   /* Tracking: code + the phone used on the order (so codes alone reveal nothing).
      QA-5 S11: rate-limited 60/min/IP — an unguarded lookup is a free
      oracle for guessing tracking codes. */
+  /* 25 Nov 2026 (Faheem): when an order is dispatched the customer gets
+     the courier, the tracking number and the bill in the order's own
+     chat. The bill link carries a signed key (never the phone number),
+     so only someone the link was sent to can open it. */
+  const invoiceKey = (code: string) =>
+    crypto.createHmac("sha256", config.JWT_SECRET).update(`invoice:${code.toUpperCase()}`).digest("hex").slice(0, 24);
+  const siteUrl = () => config.WEBSITE_URL.replace(/\/+$/, "");
+
+  app.get("/orders/track/:code/invoice", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req) => {
+    const { code } = z.object({ code: z.string().max(12) }).parse(req.params);
+    const { k, phone } = z.object({ k: z.string().max(64).optional(), phone: z.string().max(30).optional() }).parse(req.query);
+    const tc = code.toUpperCase();
+    const keyOk = !!k && k.length === 24 && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(invoiceKey(tc)));
+    const [o] = await q<any[]>(
+      `SELECT o.tracking_code, o.phone, c.name, o.city, o.sales_order_id, so.order_number, h.courier, h.tracking_no, h.shipped_at
+         FROM tx_online_orders o JOIN sales_orders so ON so.id = o.sales_order_id JOIN crm_order_handovers h ON h.id = o.handover_id
+         LEFT JOIN customers c ON c.id = o.customer_id
+        WHERE o.tracking_code = ? AND o.company_id = ? LIMIT 1`, [tc, C()]);
+    if (!o || (!keyOk && !(phone && normalizePhone(phone) === o.phone))) throw notFound("Invoice not found");
+    const [inv] = await q<any[]>(
+      `SELECT id, invoice_number, invoice_date, status, subtotal, tax_total, discount_total, shipping_total, grand_total, paid_amount, balance
+         FROM invoices WHERE company_id = ? AND sales_order_id = ? AND LOWER(COALESCE(status, '')) <> 'cancelled' ORDER BY id DESC LIMIT 1`,
+      [C(), o.sales_order_id]);
+    if (!inv) throw notFound("The bill for this order is not ready yet");
+    const lines = await q<any[]>(`SELECT description, quantity, unit_price, line_total FROM invoice_items WHERE invoice_id = ? ORDER BY id`, [inv.id]);
+    const num = (v: unknown) => Number(v ?? 0);
+    return {
+      invoiceNumber: inv.invoice_number, invoiceDate: inv.invoice_date, orderNumber: o.order_number, trackingCode: o.tracking_code,
+      customer: { name: o.name ?? null, city: o.city ?? null },
+      items: lines.map((l) => ({ description: l.description, quantity: num(l.quantity), unitPrice: num(l.unit_price), total: num(l.line_total) })),
+      subtotal: num(inv.subtotal), discount: num(inv.discount_total), tax: num(inv.tax_total), shipping: num(inv.shipping_total),
+      total: num(inv.grand_total), paid: num(inv.paid_amount), balance: num(inv.balance),
+      courier: o.courier ?? null, trackingNo: o.tracking_no ?? null,
+    };
+  });
+
+  app.post("/admin/orders/:code/dispatch-message", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
+    const a = await requirePerm(req, "orders.online", "dispatch.manage");
+    const { code } = z.object({ code: z.string().max(12) }).parse(req.params);
+    const tc = code.toUpperCase();
+    const [o] = await q<any[]>(
+      `SELECT o.tracking_code, o.conversation_id, o.sales_order_id, so.order_number, h.courier, h.tracking_no
+         FROM tx_online_orders o JOIN sales_orders so ON so.id = o.sales_order_id JOIN crm_order_handovers h ON h.id = o.handover_id
+        WHERE o.tracking_code = ? AND o.company_id = ? LIMIT 1`, [tc, C()]);
+    if (!o) throw notFound("Order not found");
+    if (!o.conversation_id) return { posted: false, reason: "This order has no chat" };
+    const [inv] = await q<any[]>(
+      `SELECT invoice_number FROM invoices WHERE company_id = ? AND sales_order_id = ? AND LOWER(COALESCE(status, '')) <> 'cancelled' ORDER BY id DESC LIMIT 1`,
+      [C(), o.sales_order_id]);
+    const site = siteUrl();
+    const body = [
+      `Your order ${o.order_number} has been dispatched`,
+      o.courier ? `Courier: ${o.courier}` : null,
+      o.tracking_no ? `Tracking number: ${o.tracking_no}` : null,
+      `Track your order: ${site}/track?code=${encodeURIComponent(tc)}`,
+      inv ? `Your bill ${inv.invoice_number}: ${site}/invoice/${encodeURIComponent(tc)}?k=${invoiceKey(tc)}` : null,
+      "Thank you for shopping with TechnoX. Reply here if you need anything.",
+    ].filter(Boolean).join("\n");
+    const out = await addMessage(Number(o.conversation_id), "staff", { body }, a.userId, { runAgent: false });
+    return { posted: true, messageId: out.message?.id ?? null };
+  });
+
   app.get("/orders/track/:code", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
     const { code } = z.object({ code: z.string().max(12) }).parse(req.params);
     const { phone } = z.object({ phone: z.string().max(30) }).parse(req.query);
