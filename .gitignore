@@ -1,2 +1,5 @@
 node_modules/
 .env
+
+# deploy (25 Nov 2026)
+/.deps-stamp
