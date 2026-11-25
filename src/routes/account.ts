@@ -197,7 +197,33 @@ export async function accountRoutes(app: FastifyInstance) {
           WHERE c.account_id = ? AND c.status = 'approved' ORDER BY i.invoice_date DESC LIMIT 20`, [a.id]);
     } catch (e) { if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e; }
     const fromClaims = claimed.map((r) => ({ tracking_code: `CLAIM-${r.claim_id}`, order_number: r.invoice_number, delivered_at: r.invoice_date, items: r.items, claimed: true }));
-    return [...rows, ...fromClaims].map((r) => {
+    /* 25 Nov 2026 (Faheem): a walk-in (POS) bill made on the customer's
+       phone number shows up here on its own once they sign in with that
+       same number (the sign-in code proves the number is theirs). Bills
+       of online orders are already listed above, cancelled bills and
+       bills already added through a claim are left out. Warranty runs
+       from the bill date. Matched on the last 10 digits, so 0300-…,
+       +92 300 … and 0300… are the same number. */
+    let fromPos: any[] = [];
+    const key = String(a.phone ?? "").replace(/\D/g, "").slice(-10);
+    if (key.length === 10) {
+      const claimedNums = new Set(claimed.map((r) => String(r.invoice_number)));
+      const digits = (col: string) => `RIGHT(REGEXP_REPLACE(COALESCE(${col}, ''), '[^0-9]', ''), 10)`;
+      const pos = await q<any[]>(
+        `SELECT i.id, i.invoice_number, i.invoice_date,
+                (SELECT GROUP_CONCAT(description SEPARATOR ', ') FROM invoice_items WHERE invoice_id = i.id) AS items
+           FROM invoices i JOIN customers c ON c.id = i.customer_id
+          WHERE i.company_id = ? AND LOWER(COALESCE(i.status, '')) NOT IN ('cancelled', 'void', 'draft')
+            AND (${digits("c.phone")} = ? OR ${digits("c.whatsapp")} = ? OR ${digits("c.alternate_phone")} = ?)
+            AND NOT EXISTS (SELECT 1 FROM tx_online_orders o WHERE o.company_id = i.company_id AND o.sales_order_id = i.sales_order_id AND i.sales_order_id IS NOT NULL)
+          ORDER BY i.invoice_date DESC, i.id DESC LIMIT 50`, [C(), key, key, key]).catch((e) => {
+        if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [];
+        throw e;
+      });
+      fromPos = pos.filter((r) => !claimedNums.has(String(r.invoice_number)))
+        .map((r) => ({ tracking_code: `BILL-${r.id}`, order_number: r.invoice_number, delivered_at: r.invoice_date, items: r.items, claimed: false, shop: true }));
+    }
+    return [...rows, ...fromClaims, ...fromPos].map((r) => {
       const deliveredAt = r.delivered_at ? new Date(r.delivered_at) : null;
       const warrantyExpiresAt = deliveredAt ? new Date(deliveredAt.getTime() + WARRANTY_DAYS * 86400000) : null;
       const warrantyDaysLeft = warrantyExpiresAt ? Math.max(0, Math.ceil((warrantyExpiresAt.getTime() - now) / 86400000)) : null;
@@ -207,6 +233,8 @@ export async function accountRoutes(app: FastifyInstance) {
         warrantyActive: warrantyDaysLeft == null ? null : warrantyDaysLeft > 0,
         serial: null,
         claimed: r.claimed === true,
+        /* bought at the shop (POS bill on this phone number) */
+        shop: r.shop === true,
       };
     });
   });
