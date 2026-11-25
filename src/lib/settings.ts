@@ -122,6 +122,19 @@ export function warrantyPrice(months: 6 | 12, addons: Settings["addons"]): numbe
   return months === 6 ? Number(addons.warranty6m ?? 2999) : Number(addons.warranty12m ?? 5999);
 }
 
+/* 25 Nov 2026 (client): a laptop can have its OWN extended-warranty
+   price, set in the CRM's Laptop setup page. Used only when that row
+   says so (tx_product_addons.warranty_custom = 1, a column the CRM adds);
+   a blank price, an older row or a database without the column keeps
+   the shop's flat price above — so nothing changes until the team sets it. */
+export function productWarrantyPrice(months: 6 | 12, addons: Settings["addons"], row: Record<string, unknown> | null | undefined): number {
+  if (row && Number(row.warranty_custom) === 1) {
+    const own = months === 6 ? row.warranty_6m_price : row.warranty_12m_price;
+    if (own != null && Number.isFinite(Number(own)) && Number(own) >= 0) return Number(own);
+  }
+  return warrantyPrice(months, addons);
+}
+
 export async function getSetting<K extends keyof Settings>(key: K): Promise<Settings[K]> {
   const [r] = await q<any[]>(`SELECT value FROM tx_settings WHERE company_id = ? AND skey = ?`, [config.COMPANY_ID, key]);
   /* F-06, same class: a corrupt settings row used to throw here and

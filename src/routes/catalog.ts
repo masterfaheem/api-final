@@ -9,7 +9,7 @@ import { requirePerm } from "../lib/auth.js";
 import { badRequest, HttpError, notFound } from "../lib/errors.js";
 import { AVAILABLE_SQL, READY_SQL, RESERVED_SQL } from "../lib/stock.js";
 import { scoreMatch, searchLaptops } from "../lib/agent.js";
-import { getSetting, warrantyPrice } from "../lib/settings.js";
+import { getSetting, productWarrantyPrice } from "../lib/settings.js";
 import { safeJson } from "../lib/safeJson.js";
 import { facetCounts } from "../lib/shopFacets.js";
 import { normalizePhone, slugify } from "../lib/text.js";
@@ -216,10 +216,11 @@ export async function catalogRoutes(app: FastifyInstance) {
     /* add-ons: RAM/SSD upgrades from the team's price list, and the
        TechnoX Extensive Warranty when this laptop offers it — a FLAT
        price for every laptop (B15, brief round 1: 6 months Rs 2,999,
-       12 months Rs 5,999, from the `addons` setting). The per-product
-       price/percent columns in tx_product_addons are ignored here:
-       only warranty_enabled gates the offer (warranty: null still
-       hides the selector). */
+       12 months Rs 5,999, from the `addons` setting), or this laptop's
+       own price when the CRM's Laptop setup set one (warranty_custom = 1,
+       25 Nov 2026). The old percent columns stay ignored; only
+       warranty_enabled gates the offer (warranty: null still hides the
+       selector). */
     const [ad] = await q<any[]>(`SELECT * FROM tx_product_addons WHERE product_id = ?`, [r.id]);
     let addons: unknown = null;
     if (ad) {
@@ -227,7 +228,7 @@ export async function catalogRoutes(app: FastifyInstance) {
       addons = {
         upgrades: ad.upgrades_enabled ? { ram: prices.ram, ssd: prices.ssd } : null,
         warranty: ad.warranty_enabled
-          ? { sixMonths: warrantyPrice(6, prices), twelveMonths: warrantyPrice(12, prices) }
+          ? { sixMonths: productWarrantyPrice(6, prices, ad), twelveMonths: productWarrantyPrice(12, prices, ad) }
           : null,
       };
     }

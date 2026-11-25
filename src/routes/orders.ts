@@ -13,7 +13,7 @@ import { normalizePhone } from "../lib/text.js";
 import { accountFromRequest, pointsBalance, type AccountCtx } from "../lib/accounts.js";
 import { addMessage, linkOrderToChat } from "../lib/chat.js";
 import { couponDiscount, couponProblem, type CouponRow } from "../lib/coupons.js";
-import { getSetting, warrantyPrice } from "../lib/settings.js";
+import { getSetting, productWarrantyPrice } from "../lib/settings.js";
 
 /* ============================================================
    WEBSITE / APP ORDERS  ->  the CRM's own online-order flow
@@ -374,9 +374,10 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
              row and price them here — the client's numbers never count.
              Each choice becomes its own order line (productId null, like
              partner-stock lines) so the CRM invoice shows it plainly.
-             The Extensive Warranty is the flat settings price (B15):
-             per-product price/percent columns in tx_product_addons are
-             ignored — only warranty_enabled gates the offer. */
+             The Extensive Warranty is the flat settings price (B15),
+             unless the CRM's Laptop setup gave this laptop its own
+             price (warranty_custom = 1, 25 Nov 2026); the old percent
+             columns stay ignored. warranty_enabled gates the offer. */
           const ad = await one(c, `SELECT * FROM tx_product_addons WHERE product_id = ?`, [p.id]);
           if (!ad) throw badRequest(`Add-ons are not available for ${p.name}`);
           if (sel!.ram || sel!.ssd) {
@@ -394,7 +395,7 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
           }
           if (sel!.warrantyMonths) {
             if (!ad.warranty_enabled) throw badRequest(`Extensive Warranty is not available for ${p.name}`);
-            const wPrice = warrantyPrice(sel!.warrantyMonths, addonPrices);
+            const wPrice = productWarrantyPrice(sel!.warrantyMonths, addonPrices, ad);
             lines.push({ productId: null, description: `TechnoX Extensive Warranty — ${sel!.warrantyMonths} months — ${p.name}`, qty: it.qty, price: wPrice });
           }
         }
