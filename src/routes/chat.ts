@@ -18,7 +18,7 @@ import { checkRateLimit, countWindowedEvent } from "../lib/rateLimitStore.js";
 import { leadReservationExpiresAt, reservationShape } from "../lib/reservations.js";
 import { parseRangeHeader } from "../lib/range.js";
 import { AVAILABLE_SQL } from "../lib/stock.js";
-import { contentMatchesType, DOC, DOCX, resolveUploadMime, XLS, XLSX } from "../lib/fileSniff.js";
+import { contentMatchesType, DOC, DOCX, resolveUploadMime, resolveUploadMimeFromContent, XLS, XLSX } from "../lib/fileSniff.js";
 import { buildInvoicePdf } from "../lib/invoicePdf.js";
 
 const C = () => config.COMPANY_ID;
@@ -29,6 +29,9 @@ const MEDIA: Record<string, { kind: "image" | "voice" | "video" | "file"; ext: s
   "audio/ogg": { kind: "voice", ext: "ogg" }, "audio/mpeg": { kind: "voice", ext: "mp3" }, "audio/webm": { kind: "voice", ext: "webm" },
   "audio/mp4": { kind: "voice", ext: "m4a" }, "audio/aac": { kind: "voice", ext: "aac" }, "video/mp4": { kind: "video", ext: "mp4" },
   "application/pdf": { kind: "file", ext: "pdf" },
+  /* 25 Nov 2026: iPhone / Samsung HEIC photos — most browsers cannot
+     show them inline, so they are kept as a downloadable file */
+  "image/heic": { kind: "file", ext: "heic" },
   /* 24 Nov 2026: Word and Excel documents too (content-checked in fileSniff) */
   [DOCX]: { kind: "file", ext: "docx" }, [XLSX]: { kind: "file", ext: "xlsx" },
   [DOC]: { kind: "file", ext: "doc" }, [XLS]: { kind: "file", ext: "xls" },
@@ -201,7 +204,7 @@ export async function chatRoutes(app: FastifyInstance) {
       if (part.type === "field" && part.fieldname === "label" && typeof part.value === "string") label = part.value;
       else if (part.type === "file") {
         const buf = await part.toBuffer();
-        if (!file) file = { mimetype: resolveUploadMime(part.mimetype, part.filename), buf, truncated: part.file.truncated };
+        if (!file) file = { mimetype: resolveUploadMimeFromContent(part.mimetype, part.filename, buf), buf, truncated: part.file.truncated };
       }
     }
     if (!file) throw badRequest("No file");
@@ -248,7 +251,7 @@ export async function chatRoutes(app: FastifyInstance) {
     reply.header("cache-control", "public, max-age=31536000, immutable")
       .header("accept-ranges", "bytes").type(m.mime);
     /* Word / Excel open in the phone's or PC's own app, never inline */
-    if (OFFICE_EXT.has(name.split(".").pop() || "")) reply.header("content-disposition", `attachment; filename="${name}"`);
+    if (OFFICE_EXT.has(name.split(".").pop() || "") || name.endsWith(".heic")) reply.header("content-disposition", `attachment; filename="${name}"`);
     /* C-4: <audio>/<video> players seek with Range requests — without
        Content-Length + 206 partial responses playback can fail outright. */
     const range = parseRangeHeader(req.headers.range, size);
@@ -808,7 +811,7 @@ export async function chatRoutes(app: FastifyInstance) {
     for await (const part of req.parts({ limits: { fileSize: 16 * 1024 * 1024 } })) {
       if (part.type === "file") {
         const buf = await part.toBuffer();
-        if (!file) file = { mimetype: resolveUploadMime(staffMime(part.mimetype), part.filename), buf, truncated: part.file.truncated };
+        if (!file) file = { mimetype: resolveUploadMimeFromContent(staffMime(part.mimetype), part.filename, buf), buf, truncated: part.file.truncated };
       }
     }
     if (!file) throw badRequest("No file");

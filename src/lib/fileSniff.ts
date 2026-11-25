@@ -20,6 +20,9 @@ const isoBmff = (buf: Buffer) => ascii(buf, 4, "ftyp");
    .doc / .xls are OLE2 compound files (D0 CF 11 E0 A1 B1 1A E1). */
 const isZip = (buf: Buffer) => at(buf, 0, [0x50, 0x4b, 0x03, 0x04]);
 const zipHas = (buf: Buffer, prefix: string) => isZip(buf) && buf.includes(Buffer.from(prefix, "latin1"));
+/* HEIC / HEIF photos (iPhone, newer Samsung): ISO box with a heic/heif brand */
+const HEIC_BRANDS = ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "heif"];
+const isHeic = (buf: Buffer) => isoBmff(buf) && HEIC_BRANDS.includes(buf.subarray(8, 12).toString("latin1"));
 const isOle = (buf: Buffer) => at(buf, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
 export const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -45,6 +48,7 @@ const CHECKS: Record<string, (buf: Buffer) => boolean> = {
   [XLSX]: (b) => zipHas(b, "xl/"),
   [DOC]: isOle,
   [XLS]: isOle,
+  "image/heic": (b) => isHeic(b),
 };
 
 export function contentMatchesType(mime: string, buf: Buffer): boolean {
@@ -57,6 +61,24 @@ export function contentMatchesType(mime: string, buf: Buffer): boolean {
    those only, the type is taken from the file name's extension — and
    still has to pass the content check above. */
 const BY_EXT: Record<string, string> = { docx: DOCX, xlsx: XLSX, doc: DOC, xls: XLS, pdf: "application/pdf" };
+/* 25 Nov 2026 (mobile payment screenshots failed): phones often label a
+   photo wrongly (a PNG screenshot sent as image/jpeg, no type at all, or
+   HEIC from the camera roll). For a PHOTO the real type is taken from
+   the bytes, so a genuine photo is never refused for its label; any
+   other file keeps the strict label-must-match check. */
+export function sniffPhotoMime(buf: Buffer): string | null {
+  if (CHECKS["image/jpeg"](buf)) return "image/jpeg";
+  if (CHECKS["image/png"](buf)) return "image/png";
+  if (CHECKS["image/webp"](buf)) return "image/webp";
+  if (isHeic(buf)) return "image/heic";
+  return null;
+}
+export function resolveUploadMimeFromContent(claimed: string, filename: string | undefined, buf: Buffer): string {
+  const resolved = resolveUploadMime(claimed, filename);
+  const photo = sniffPhotoMime(buf);
+  if (photo && (!resolved || resolved.startsWith("image/") || resolved === "application/octet-stream")) return photo;
+  return resolved;
+}
 export function resolveUploadMime(claimed: string, filename: string | undefined): string {
   const base = String(claimed || "").split(";")[0].trim().toLowerCase();
   if (base && base !== "application/octet-stream" && base !== "application/zip" && base !== "application/x-zip-compressed") return base;
