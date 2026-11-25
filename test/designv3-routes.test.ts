@@ -371,16 +371,15 @@ describe("server — Design v3.0", () => {
 
   /* ---------- 7. sell / trade-in backend ---------- */
   describe("sell / trade-in backend — doc §10", () => {
-    it("slots return the doc example days/times with the not-confirmed note", async () => {
+    it("slots stay inside shop hours (Mon–Sat 11am–11pm, Sun 2–7pm)", async () => {
       const res = await app.inject({ method: "GET", url: "/trade-ins/slots" });
       expect(res.statusCode).toBe(200);
-      /* Fix round 2 (14 Nov 2026): PDF §10 "Book shop visit" example —
-         Day Sat 14 / Sun 15 / Mon 16 / Tue 17, Time 12:00pm / 2:00pm /
-         3:30pm / 5:00pm / 6:30pm / 8:00pm (was the older Sun/Mon/Tue
-         2:00/3:30/6:30/8:00pm reading of the same screen). */
-      expect(res.json().days).toEqual(["Sat", "Sun", "Mon", "Tue"]);
-      expect(res.json().displayTimes).toEqual(["12:00pm", "2:00pm", "3:30pm", "5:00pm", "6:30pm", "8:00pm"]);
-      expect(res.json().note).toMatch(/not confirmed/);
+      /* 25 Nov 2026 (Faheem): every day open, times per day inside the
+         shop hours — Sunday only 2:00/3:30/5:00/6:30pm (closes 7pm). */
+      expect(res.json().days).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+      expect(res.json().displayTimesByDay.Mon).toEqual(["11:00am", "12:30pm", "2:00pm", "3:30pm", "5:00pm", "6:30pm", "8:00pm", "9:30pm"]);
+      expect(res.json().displayTimesByDay.Sun).toEqual(["2:00pm", "3:30pm", "5:00pm", "6:30pm"]);
+      expect(res.json().note).toMatch(/Sunday 2:00–7:00 PM/);
     });
     it("booking a visit stores the slot and flips status to visit_booked", async () => {
       const res = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Sun", time: "14:00", phone: "03001234567" } });
@@ -390,10 +389,16 @@ describe("server — Design v3.0", () => {
       expect(res.json().status).toBe("visit_booked");
     });
     it("a day/time outside the slots is rejected", async () => {
-      const badDay = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Fri", time: "14:00", phone: "03001234567" } });
+      const badDay = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Xyz", time: "14:00", phone: "03001234567" } });
       expect(badDay.statusCode).toBe(400);
       const badTime = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Sun", time: "10:00", phone: "03001234567" } });
       expect(badTime.statusCode).toBe(400);
+      /* listed time, but the shop is closed then on Sunday (closes 7pm) */
+      const closed = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Sun", time: "20:00", phone: "03001234567" } });
+      expect(closed.statusCode).toBe(400);
+      expect(closed.json().message ?? closed.json().error).toMatch(/closed/);
+      const early = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Sun", time: "12:30", phone: "03001234567" } });
+      expect(early.statusCode).toBe(400);
     });
   });
 
@@ -453,5 +458,19 @@ describe("server — Design v3.0", () => {
       expect(ok.statusCode).toBe(200);
       expect(ok.json()).toMatchObject({ workloads: ["Gaming"], budget: 200000, priorities: [], matchedProductIds: [] });
     });
+  });
+});
+
+describe("slotInShopHours (25 Nov 2026)", async () => {
+  const { slotInShopHours } = await import("../src/routes/phase2.js");
+  it("Mon–Sat 11:00–23:00, Sunday 14:00–19:00, 15-minute visit inside", () => {
+    expect(slotInShopHours("Mon", "11:00")).toBe(true);
+    expect(slotInShopHours("Sat", "22:45")).toBe(true);
+    expect(slotInShopHours("Sat", "22:50")).toBe(false);
+    expect(slotInShopHours("Fri", "10:59")).toBe(false);
+    expect(slotInShopHours("Sun", "13:59")).toBe(false);
+    expect(slotInShopHours("Sun", "18:45")).toBe(true);
+    expect(slotInShopHours("Sunday", "19:00")).toBe(false);
+    expect(slotInShopHours("Xyz", "12:00")).toBe(false);
   });
 });

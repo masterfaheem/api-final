@@ -36,6 +36,23 @@ const jsonArr = (v: unknown, rowId?: unknown): string[] => safeJson<string[]>(v,
    Exported for tests. */
 const PKT_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const PKT_DAY_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/* 25 Nov 2026 (Faheem): shop hours — Mon–Sat 11:00 AM–11:00 PM,
+   Sunday 2:00–7:00 PM. A 15-minute inspection visit must start and
+   finish inside them. Exported for tests. */
+export const SHOP_HOURS: Record<string, { open: string; close: string }> = {
+  mon: { open: "11:00", close: "23:00" }, tue: { open: "11:00", close: "23:00" }, wed: { open: "11:00", close: "23:00" },
+  thu: { open: "11:00", close: "23:00" }, fri: { open: "11:00", close: "23:00" }, sat: { open: "11:00", close: "23:00" },
+  sun: { open: "14:00", close: "19:00" },
+};
+const hhmmToMin = (s: string) => { const [h, m] = s.split(":").map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN; };
+export function slotInShopHours(day: string, time: string, visitMinutes = 15): boolean {
+  const h = SHOP_HOURS[day.trim().slice(0, 3).toLowerCase()];
+  const t = hhmmToMin(time);
+  if (!h || !Number.isFinite(t)) return false;
+  return t >= hhmmToMin(h.open) && t + visitMinutes <= hhmmToMin(h.close);
+}
+export function shopHoursText(): string { return "Mon–Sat 11:00 AM–11:00 PM, Sunday 2:00–7:00 PM"; }
+
 export function isInspectionToday(slot: string | null, now = Date.now()): boolean {
   if (!slot) return false;
   const token = slot.trim().split(/\s+/)[0]?.toLowerCase();
@@ -588,11 +605,28 @@ export async function phase2Routes(app: FastifyInstance) {
     if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
     return `${h % 12 || 12}:${String(m).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
   };
+  /* 25 Nov 2026: per-day times inside shop hours (timesByDay); a day
+     with no time inside its hours is left out. days/times/displayTimes
+     stay for older clients. */
+  const slotsInHours = (s: { days: string[]; times: string[] }) => {
+    const timesByDay: Record<string, string[]> = {};
+    for (const d of s.days) {
+      const ts = s.times.filter((t) => slotInShopHours(d, t));
+      if (ts.length) timesByDay[d] = ts;
+    }
+    return timesByDay;
+  };
   app.get("/trade-ins/slots", async () => {
     const s = await getSetting("inspection");
+    const timesByDay = slotsInHours(s);
+    const days = s.days.filter((d) => timesByDay[d]);
+    const times = s.times.filter((t) => days.some((d) => timesByDay[d].includes(t)));
     return {
-      days: s.days, times: s.times, displayTimes: s.times.map(fmtSlotTime),
-      note: "Example slots from the design (Sat/Sun/Mon/Tue, 12:00pm/2:00pm/3:30pm/5:00pm/6:30pm/8:00pm) — shop hours are not confirmed yet. The team sets the real slots in admin settings.",
+      days, times, displayTimes: times.map(fmtSlotTime),
+      timesByDay,
+      displayTimesByDay: Object.fromEntries(Object.entries(timesByDay).map(([d, ts]) => [d, ts.map(fmtSlotTime)])),
+      shopHours: shopHoursText(),
+      note: `Shop hours: ${shopHoursText()}. The visit takes about 15 minutes.`,
     };
   });
 
@@ -615,6 +649,10 @@ export async function phase2Routes(app: FastifyInstance) {
     const s = await getSetting("inspection");
     if (!s.days.includes(b.day)) throw badRequest(`Visits are open on ${s.days.join(", ")} — please pick one of those days`);
     if (!s.times.includes(b.time)) throw badRequest(`Please pick one of the listed visit times (${s.times.map(fmtSlotTime).join(", ")})`);
+    if (!slotInShopHours(b.day, b.time)) {
+      const ok = slotsInHours(s)[b.day] ?? [];
+      throw badRequest(`The shop is closed at that time on ${b.day} (shop hours: ${shopHoursText()}).${ok.length ? ` Times on ${b.day}: ${ok.map(fmtSlotTime).join(", ")}` : ""}`);
+    }
     const slot = `${b.day} ${fmtSlotTime(b.time)}`;
     await q(`UPDATE tx_tradeins SET visit_slot = ?, visit_booked_at = NOW(), status = 'visit_booked' WHERE id = ?`, [slot, id]);
     const [row] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ?`, [id]);
