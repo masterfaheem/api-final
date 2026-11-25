@@ -704,7 +704,8 @@ export async function orderRoutes(app: FastifyInstance) {
   });
 
   app.post("/admin/orders/:code/dispatch-message", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
-    const a = await requirePerm(req, "orders.online", "dispatch.manage");
+    /* 25 Nov 2026: the CRM's Dispatch step permission sends it too */
+    const a = await requirePerm(req, "orders.online", "dispatch.manage", "orders.dispatch");
     const { code } = z.object({ code: z.string().max(12) }).parse(req.params);
     const tc = code.toUpperCase();
     const [o] = await q<any[]>(
@@ -815,7 +816,7 @@ export async function orderRoutes(app: FastifyInstance) {
      Order and the money is recorded on the CRM handover as an advance,
      exactly like the CRM's own flow records a received payment. */
   app.post("/admin/orders/:code/confirm-payment", async (req) => {
-    const a = await requirePerm(req, "orders.online", "dispatch.manage", "sales.payments"); // client 22 Nov: Sales or Accounts can confirm
+    const a = await requirePerm(req, "orders.online", "dispatch.manage", "orders.payment"); // 25 Nov 2026: the CRM's Payment step permission
     const { code } = z.object({ code: z.string().max(12) }).parse(req.params);
     return tx(async (c) => {
       const o = await one(c, `SELECT o.*, so.order_number FROM tx_online_orders o JOIN sales_orders so ON so.id = o.sales_order_id WHERE o.tracking_code = ? AND o.company_id = ? FOR UPDATE`, [code.toUpperCase(), C()]);
