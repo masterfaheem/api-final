@@ -82,7 +82,10 @@ export const DEFAULTS = {
      5:00 pm / 6:30 pm / 8:00 pm. Those example slots are NOT
      confirmed shop hours. The team must confirm real hours before
      customers book (admin settings > inspection key). */
-  inspection: { days: ["Sat", "Sun", "Mon", "Tue"], times: ["12:00", "14:00", "15:30", "17:00", "18:30", "20:00"] },
+  /* 25 Nov 2026 (Faheem): visits only inside shop hours —
+     Mon–Sat 11:00 AM–11:00 PM, Sunday 2:00–7:00 PM. Every day is
+     open; phase2.ts drops any time outside that day's hours. */
+  inspection: { days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], times: ["11:00", "12:30", "14:00", "15:30", "17:00", "18:30", "20:00", "21:30"] },
   /* AI assistant behaviour. The team controls it: on/off, how long it
      waits before replying (~1s feels human), and the exact words it
      uses when it cannot answer and hands the chat to staff. */

@@ -251,7 +251,7 @@ describe("fix round 14 — PDF pp. 10 + 13", () => {
     expect(res.json().visit.slot).toBe("Sun 2:00pm");
     tradeinRow = baseTradein();
     const bad = await app.inject({ method: "POST", url: "/trade-ins/11/book-visit",
-      payload: { day: "Wed", time: "14:00", phone: "03001234567" } });
+      payload: { day: "Sun", time: "21:30", phone: "03001234567" } });
     expect(bad.statusCode).toBe(400);
   });
 

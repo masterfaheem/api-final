@@ -9,7 +9,7 @@ import { accountFromRequest, requireAccount } from "../lib/accounts.js";
 import { logAudit } from "../lib/audit.js";
 import { requirePerm } from "../lib/auth.js";
 import { couponDiscount, couponProblem } from "../lib/coupons.js";
-import { badRequest, notFound } from "../lib/errors.js";
+import { HttpError, badRequest, notFound } from "../lib/errors.js";
 import { getSetting } from "../lib/settings.js";
 import { normalizePhone } from "../lib/text.js";
 import { safeJson } from "../lib/safeJson.js";
@@ -36,6 +36,23 @@ const jsonArr = (v: unknown, rowId?: unknown): string[] => safeJson<string[]>(v,
    Exported for tests. */
 const PKT_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const PKT_DAY_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/* 25 Nov 2026 (Faheem): shop hours — Mon–Sat 11:00 AM–11:00 PM,
+   Sunday 2:00–7:00 PM. A 15-minute inspection visit must start and
+   finish inside them. Exported for tests. */
+export const SHOP_HOURS: Record<string, { open: string; close: string }> = {
+  mon: { open: "11:00", close: "23:00" }, tue: { open: "11:00", close: "23:00" }, wed: { open: "11:00", close: "23:00" },
+  thu: { open: "11:00", close: "23:00" }, fri: { open: "11:00", close: "23:00" }, sat: { open: "11:00", close: "23:00" },
+  sun: { open: "14:00", close: "19:00" },
+};
+const hhmmToMin = (s: string) => { const [h, m] = s.split(":").map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN; };
+export function slotInShopHours(day: string, time: string, visitMinutes = 15): boolean {
+  const h = SHOP_HOURS[day.trim().slice(0, 3).toLowerCase()];
+  const t = hhmmToMin(time);
+  if (!h || !Number.isFinite(t)) return false;
+  return t >= hhmmToMin(h.open) && t + visitMinutes <= hhmmToMin(h.close);
+}
+export function shopHoursText(): string { return "Mon–Sat 11:00 AM–11:00 PM, Sunday 2:00–7:00 PM"; }
+
 export function isInspectionToday(slot: string | null, now = Date.now()): boolean {
   if (!slot) return false;
   const token = slot.trim().split(/\s+/)[0]?.toLowerCase();
@@ -233,6 +250,45 @@ export async function findResalePriceServer(company: string, model: string, proc
   return { price: Number(best.sale_price), asOfDate: null, stockCount: 0, source: "catalogue" };
 }
 
+/* 25 Nov 2026 (Faheem): what a trade-in is priced FROM.
+   1. We have this model (a matching CRM product with a purchase
+      price): our purchase price, basis "stock".
+   2. Otherwise: the LOWEST market sale price on record for the
+      best-matching model (tx_market_prices), basis "market".
+   3. Otherwise: our own lowest catalogue sale price for it, basis
+      "market" (still a sale price, so the market band applies).
+   The customer never sees the basis price — only the range. */
+export async function findTradeinBasis(company: string, model: string, processor?: string | null):
+  Promise<{ basis: "stock" | "market"; price: number; note: string; asOfDate: string | null } | null> {
+  const p = await matchProduct(company, model, undefined, processor ?? undefined);
+  if (p && Number(p.purchase_price) > 0) {
+    const [row] = await q<any[]>(`SELECT name FROM products WHERE id = ?`, [p.id]);
+    return { basis: "stock", price: Number(p.purchase_price), note: `our purchase price, ${row?.name ?? "product"} #${p.id}`, asOfDate: null };
+  }
+  const input = resaleInput(company, model, processor);
+  if (!input.tokens.length) return null;
+  const like = input.tokens.map(() => `CONCAT(model, ' ', COALESCE(config, '')) LIKE ?`).join(" OR ");
+  try {
+    const rows = await q<any[]>(`SELECT model, config, resale_price, source, as_of_date FROM tx_market_prices WHERE company_id = ? AND resale_price > 0 AND (${like}) LIMIT 50`,
+      [C(), ...input.tokens.map((t) => `%${t}%`)]);
+    let bestScore = -1; let best: any[] = [];
+    for (const r of rows) {
+      const sc = scoreResaleCandidate(input, `${r.model} ${r.config ?? ""}`);
+      if (sc > bestScore) { bestScore = sc; best = [r]; } else if (sc === bestScore) best.push(r);
+    }
+    if (best.length) {
+      const low = best.reduce((a, b) => (Number(b.resale_price) < Number(a.resale_price) ? b : a));
+      return { basis: "market", price: Number(low.resale_price),
+        note: `lowest market price${low.source ? `, ${low.source}` : ""}${low.as_of_date ? `, ${new Date(low.as_of_date).toISOString().slice(0, 10)}` : ""}`,
+        asOfDate: low.as_of_date ? new Date(low.as_of_date).toISOString().slice(0, 10) : null };
+    }
+  } catch (e) {
+    if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e;
+  }
+  const r = await findResalePriceServer(company, model, processor);
+  return r ? { basis: "market", price: r.price, note: "our catalogue sale price (no market price on record)", asOfDate: r.asOfDate } : null;
+}
+
 /* P2-A9 (QA-3): POST /trade-ins used to store arbitrary `pictures`
    URLs verbatim — any external URL. Only /media/… paths (files the
    customer actually uploaded through /media or /trade-ins/:id/photos)
@@ -267,11 +323,14 @@ export function v3InputsFromBreakdown(breakdown: any, row: any): {
   generation: number | null; condition: ConditionGrade; batteryPercent: number | null;
   stockCount: number | null; daysToSell: number | null;
   issues: ValuationIssue[]; accessories: ValuationAccessory[]; isTradeIn: boolean; photosComplete: boolean;
+  basis?: "stock" | "market"; basisNote?: string | null;
 } | null {
   if (!breakdown || typeof breakdown !== "object") return null;
   if (!V3_GRADES.includes(breakdown.conditionGrade)) return null;
   const margin = Number(breakdown.marginPercent);
-  if (![14, 18, 22, 25].includes(margin)) return null;
+  /* 25 Nov 2026: a basis-priced estimate carries its own discount % */
+  const basis = breakdown.basis === "stock" || breakdown.basis === "market" ? breakdown.basis as "stock" | "market" : null;
+  if (!basis && ![14, 18, 22, 25].includes(margin)) return null;
   const keys = <T extends string>(v: unknown, valid: readonly T[]): T[] =>
     (Array.isArray(v) ? v : []).map((x: any) => x?.key).filter((k: unknown): k is T => typeof k === "string" && (valid as readonly string[]).includes(k));
   const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -286,6 +345,7 @@ export function v3InputsFromBreakdown(breakdown: any, row: any): {
     accessories: keys(breakdown.accessories, V3_ACCESSORIES as ValuationAccessory[]),
     isTradeIn: Number(breakdown.tradeInBonus ?? 0) > 0,
     photosComplete: jsonArr(row?.pictures, row?.id).length >= 4,
+    ...(basis ? { basis, basisNote: typeof breakdown.basisNote === "string" ? breakdown.basisNote : null } : {}),
   };
 }
 
@@ -327,6 +387,8 @@ export function v3FinalPrice(
     accessories: inputs.accessories,
     isTradeIn: inputs.isTradeIn,
     photosComplete: inputs.photosComplete,
+    basis: inputs.basis ?? null,
+    basisNote: inputs.basisNote ?? null,
   }, rules);
   return out.point;
 }
@@ -479,13 +541,28 @@ export async function phase2Routes(app: FastifyInstance) {
       photosComplete: z.boolean().default(false),
       tradeInId: z.number().int().positive().optional(),
       phone: z.string().max(30).optional(),
+      /* 25 Nov 2026: the laptop itself, so the SERVER picks the basis
+         (our purchase price, or the lowest market price). Optional:
+         old clients still send only resalePrice. */
+      company: z.string().trim().max(80).optional(),
+      model: z.string().trim().max(150).optional(),
+      processor: z.string().trim().max(120).optional(),
     }).parse(req.body);
     const rules = resolveValuationRules(await getSetting("valuation"));
+    let laptop = b.model ? { company: b.company ?? "", model: b.model, processor: b.processor ?? null } : null;
+    if (!laptop && b.tradeInId) {
+      const [tr] = await q<any[]>(`SELECT company, model, processor FROM tx_tradeins WHERE id = ? AND company_id = ?`, [b.tradeInId, C()]);
+      if (tr) laptop = { company: String(tr.company ?? ""), model: String(tr.model ?? ""), processor: tr.processor ?? null };
+    }
+    const found = laptop ? await findTradeinBasis(laptop.company, laptop.model, laptop.processor) : null;
     const out = valueTradeIn({
-      resalePrice: b.resalePrice, resalePriceAsOf: b.resalePriceAsOf, category: b.category, generation: b.generation ?? null,
+      resalePrice: found?.price ?? b.resalePrice, resalePriceAsOf: found ? found.asOfDate : b.resalePriceAsOf, category: b.category, generation: b.generation ?? null,
       condition: b.condition, conditionScore: b.conditionScore ?? null, batteryPercent: b.batteryPercent ?? null,
       stockCount: b.stockCount ?? null, daysToSell: b.daysToSell ?? null, issues: b.issues, accessories: b.accessories,
       isTradeIn: b.isTradeIn, photosComplete: b.photosComplete,
+      /* the client's resalePrice is a sale price, so without a server
+         basis it is priced on the market band */
+      basis: found?.basis ?? "market", basisNote: found?.note ?? "price sent by the website",
     }, rules);
     if (b.tradeInId) {
       /* Attaching an estimate to a submission needs the same proof
@@ -515,7 +592,6 @@ export async function phase2Routes(app: FastifyInstance) {
        no point, no breakdown, no "Why this price?" lines. */
     return {
       low: out.low, high: out.high, validUntil: out.validUntil, approval: out.approval,
-      ...(out.warnings.length ? { warnings: out.warnings } : {}),
     };
   });
 
@@ -529,11 +605,28 @@ export async function phase2Routes(app: FastifyInstance) {
     if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
     return `${h % 12 || 12}:${String(m).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
   };
+  /* 25 Nov 2026: per-day times inside shop hours (timesByDay); a day
+     with no time inside its hours is left out. days/times/displayTimes
+     stay for older clients. */
+  const slotsInHours = (s: { days: string[]; times: string[] }) => {
+    const timesByDay: Record<string, string[]> = {};
+    for (const d of s.days) {
+      const ts = s.times.filter((t) => slotInShopHours(d, t));
+      if (ts.length) timesByDay[d] = ts;
+    }
+    return timesByDay;
+  };
   app.get("/trade-ins/slots", async () => {
     const s = await getSetting("inspection");
+    const timesByDay = slotsInHours(s);
+    const days = s.days.filter((d) => timesByDay[d]);
+    const times = s.times.filter((t) => days.some((d) => timesByDay[d].includes(t)));
     return {
-      days: s.days, times: s.times, displayTimes: s.times.map(fmtSlotTime),
-      note: "Example slots from the design (Sat/Sun/Mon/Tue, 12:00pm/2:00pm/3:30pm/5:00pm/6:30pm/8:00pm) — shop hours are not confirmed yet. The team sets the real slots in admin settings.",
+      days, times, displayTimes: times.map(fmtSlotTime),
+      timesByDay,
+      displayTimesByDay: Object.fromEntries(Object.entries(timesByDay).map(([d, ts]) => [d, ts.map(fmtSlotTime)])),
+      shopHours: shopHoursText(),
+      note: `Shop hours: ${shopHoursText()}. The visit takes about 15 minutes.`,
     };
   });
 
@@ -556,6 +649,10 @@ export async function phase2Routes(app: FastifyInstance) {
     const s = await getSetting("inspection");
     if (!s.days.includes(b.day)) throw badRequest(`Visits are open on ${s.days.join(", ")} — please pick one of those days`);
     if (!s.times.includes(b.time)) throw badRequest(`Please pick one of the listed visit times (${s.times.map(fmtSlotTime).join(", ")})`);
+    if (!slotInShopHours(b.day, b.time)) {
+      const ok = slotsInHours(s)[b.day] ?? [];
+      throw badRequest(`The shop is closed at that time on ${b.day} (shop hours: ${shopHoursText()}).${ok.length ? ` Times on ${b.day}: ${ok.map(fmtSlotTime).join(", ")}` : ""}`);
+    }
     const slot = `${b.day} ${fmtSlotTime(b.time)}`;
     await q(`UPDATE tx_tradeins SET visit_slot = ?, visit_booked_at = NOW(), status = 'visit_booked' WHERE id = ?`, [slot, id]);
     const [row] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ?`, [id]);
@@ -878,6 +975,26 @@ export async function phase2Routes(app: FastifyInstance) {
        b.conditionScore, b.batteryPercent ?? null, b.repaired ? 1 : 0, b.damaged ? 1 : 0,
        b.faulty ? 1 : 0, JSON.stringify(pictures), match?.id ?? null, purchasePrice,
        eligible ? 1 : 0, [...reasons, ...(b.issueOther && b.issues.includes("other") ? [`Other issue: ${b.issueOther}`] : [])].join("; ") || null, percent, estimate?.estimate ?? null, status, slaHours, b.expectedPrice ?? null]);
+    /* 25 Nov 2026: price the request on the server at once, from the
+       basis (our purchase price / lowest market price), so the team
+       always sees a range and its basis even if the website's own
+       estimate call never arrives. Best-effort: never blocks submit. */
+    try {
+      const found = await findTradeinBasis(b.company, b.model, b.processor ?? null);
+      if (found) {
+        const vr = resolveValuationRules(await getSetting("valuation"));
+        const est = valueTradeIn({
+          resalePrice: found.price, resalePriceAsOf: found.asOfDate, generation: b.generation ?? null,
+          condition: b.condition, conditionScore: b.conditionScore, batteryPercent: b.batteryPercent ?? null,
+          issues: b.issues, accessories: [], isTradeIn: (b.kind ?? (b.upgradeTo ? "trade-in" : "sell")) === "trade-in",
+          photosComplete: pictures.length >= MIN_TRADEIN_PHOTOS, basis: found.basis, basisNote: found.note,
+        }, vr);
+        await q(`UPDATE tx_tradeins SET v3_point = ?, v3_low = ?, v3_high = ?, v3_valid_until = ?, v3_breakdown = ?, v3_approval = ? WHERE id = ?`,
+          [est.point, est.low, est.high, new Date(est.validUntil), JSON.stringify({ ...est.breakdown, explanation: est.explanation }), est.approval, r.insertId]);
+      }
+    } catch (e) {
+      console.warn("[trade-ins] basis estimate failed:", (e as Error).message);
+    }
     const [row] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ?`, [r.insertId]);
     /* Client 22 Nov 2026: the request goes into the customer's chat (Sell
        or Trade-in tab in the CRM inbox) with an instant acknowledgement,
@@ -1205,11 +1322,13 @@ export async function phase2Routes(app: FastifyInstance) {
        product. Any missing piece → the v3 range stays exactly as it
        was; the match itself still succeeds. */
     let v3: { point: number; low: number; high: number; validUntil: string; breakdown: unknown; approval: string } | null = null;
-    const salePrice = p.sale_price == null ? null : Number(p.sale_price);
-    if (t.v3_point != null && t.sent_low == null && t.sent_high == null && salePrice != null && salePrice > 0) {
+    /* 25 Nov 2026: matching to OUR product prices from OUR purchase
+       price (basis "stock"), not its sale price */
+    if (t.v3_point != null && t.sent_low == null && t.sent_high == null && purchasePrice != null && purchasePrice > 0) {
       const inputs = v3InputsFromBreakdown(safeJson<Record<string, unknown>>(t.v3_breakdown, {}, t.id), t);
       if (inputs) {
-        const out = valueTradeIn({ resalePrice: salePrice, ...inputs },
+        const [pn] = await q<any[]>(`SELECT name FROM products WHERE id = ?`, [p.id]);
+        const out = valueTradeIn({ resalePrice: purchasePrice, ...inputs, basis: "stock", basisNote: `our purchase price, ${pn?.name ?? "product"} #${p.id}` },
           resolveValuationRules(await getSetting("valuation")));
         v3 = { point: out.point, low: out.low, high: out.high, validUntil: out.validUntil, breakdown: out.breakdown, approval: out.approval };
       }
@@ -1260,10 +1379,14 @@ export async function phase2Routes(app: FastifyInstance) {
       batteryReport: z.string().trim().max(5000), testingReport: z.string().trim().max(10000),
       payoutMethod: z.enum(["cash", "bank", "jazzcash", "easypaisa", "trade_in_credit"]).optional(),
       payoutReference: z.string().trim().max(100).optional(),
+      /* 25 Nov 2026: owner's OK to pay above the range the customer was sent */
+      confirmAboveRange: z.boolean().optional(),
     }).parse(req.body);
     const [t] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ? AND company_id = ?`, [id, C()]);
     if (!t) throw notFound("Trade-in not found");
-    if (t.purchase_price == null) throw badRequest("No purchase price on record yet — match this trade-in to a CRM product first");
+    /* a basis-priced estimate (our purchase price or the market price)
+       prices the final itself; only the old flow needs a matched product */
+    if (t.purchase_price == null && t.v3_point == null) throw badRequest("No purchase price on record yet — match this trade-in to a CRM product first");
     const v3Price = t.v3_point != null
       ? v3FinalPrice(safeJson<Record<string, unknown>>(t.v3_breakdown, {}, t.id), t,
           { conditionScore: b.conditionScore, batteryPercent: b.batteryPercent },
@@ -1273,11 +1396,22 @@ export async function phase2Routes(app: FastifyInstance) {
     let price: number;
     if (v3Price != null) {
       price = v3Price;
-      percent = Math.round((1 - price / Number(t.purchase_price)) * 100 * 100) / 100;
+      const basePrice = Number(safeJson<Record<string, unknown>>(t.v3_breakdown, {}, t.id).resalePrice) || Number(t.purchase_price) || 0;
+      percent = basePrice > 0 ? Math.round((1 - price / basePrice) * 100 * 100) / 100 : 0;
     } else {
+      if (t.purchase_price == null) throw badRequest("This request has no estimate yet — match it to a CRM product first");
       const rules = await getSetting("tradein");
       percent = deductionPercent(b.conditionScore, b.batteryPercent, rules);
       price = Math.round(Number(t.purchase_price) * (1 - percent / 100));
+    }
+    /* 25 Nov 2026: never pay above the range the customer was sent
+       without the owner's explicit OK (a wrong model match used to
+       push the final 50% over the range, silently) */
+    if (t.sent_high != null && price > Number(t.sent_high)) {
+      if (!b.confirmAboveRange) {
+        throw new HttpError(409, `Final price Rs ${price.toLocaleString("en-PK")} is above the range sent to the customer (Rs ${Number(t.sent_low).toLocaleString("en-PK")} to Rs ${Number(t.sent_high).toLocaleString("en-PK")}). Check the model match, or confirm to pay above the range.`, "above_range");
+      }
+      if (!a.isSuperAdmin) throw new HttpError(403, "Only the owner can approve a final price above the range sent to the customer", "forbidden");
     }
     await q(
       `UPDATE tx_tradeins SET final_condition = ?, final_battery_percent = ?, final_battery_report = ?, final_testing_report = ?,
