@@ -12,7 +12,7 @@ import { scoreMatch, searchLaptops } from "../lib/agent.js";
 import { getSetting, productWarrantyPrice } from "../lib/settings.js";
 import { safeJson } from "../lib/safeJson.js";
 import { facetCounts } from "../lib/shopFacets.js";
-import { cleanProductName, normalizePhone, seoProductTitle, slugify } from "../lib/text.js";
+import { cleanProductName, normalizePhone, seoProductTitle, slugify, withCurrentYear } from "../lib/text.js";
 import { UPLOAD_DIR } from "./chat.js";
 import { contentMatchesType } from "../lib/fileSniff.js";
 
@@ -234,7 +234,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     }
     return {
       ...productCard(r), description: r.description, videoUrl: r.video_url, addons,
-      seo: { title: r.seo_title || seoProductTitle(r.name), description: r.seo_description },
+      seo: { title: withCurrentYear(r.seo_title) || seoProductTitle(r.name), description: withCurrentYear(r.seo_description) },
       soldOut: Number(r.available) <= 0,
       contact: { call: "0328-4350505", messageContext: { kind: "product", id: r.id, title: cleanProductName(r.name), price: Number(r.sale_price) } },
       similar: similar.map(productCard),

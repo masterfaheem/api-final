@@ -7,7 +7,7 @@ import { logAudit } from "../lib/audit.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { getSetting, setSetting } from "../lib/settings.js";
 import { safeJson } from "../lib/safeJson.js";
-import { slugify } from "../lib/text.js";
+import { slugify, withCurrentYear } from "../lib/text.js";
 import { AVAILABLE_SQL } from "../lib/stock.js";
 
 /* P2-6 (14 Nov 2026): a banner title can carry a stale "from Rs N"
@@ -40,7 +40,7 @@ const pageBody = z.object({
 /* F-06: safe JSON.parse (see lib/safeJson.ts) — a corrupt blocks column
    used to 500 the page endpoint. Falls back to [] and logs the page id. */
 const shape = (p: any) => ({ id: p.id, slug: p.slug, title: p.title, blocks: safeJson<unknown[]>(p.blocks, [], p.id),
-  seo: { title: p.seo_title || `${p.title} | TechnoX`, description: p.seo_description }, status: p.status, updatedAt: p.updated_at });
+  seo: { title: withCurrentYear(p.seo_title) || `${p.title} | TechnoX`, description: withCurrentYear(p.seo_description) }, status: p.status, updatedAt: p.updated_at });
 
 /* Design v3.0 (§1) + video V3-11: CMS-managed footer / More links.
    Groups mirror the website: shop / help / earn (footer columns) and

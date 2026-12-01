@@ -29,6 +29,18 @@ export function cleanProductName(name: string | null | undefined): string {
   const cut = s.replace(/\s*[–—|-]?\s*(laptop\s+)?price\s+in\s+pakistan(\s+\d{4})?\s*$/i, "").trim();
   return cut.length >= 4 ? cut : s;
 }
-export function seoProductTitle(name: string | null | undefined): string {
-  return `${cleanProductName(name)} – Price in Pakistan ${new Date().getFullYear()} | TechnoX`;
+/* 1 Dec 2026: the running year in Pakistan time (UTC+5), so on 1 Jan
+   every title moves to the new year by itself — nothing to edit. */
+export function currentYearPK(now: Date = new Date()): number {
+  return new Date(now.getTime() + 5 * 3600 * 1000).getUTCFullYear();
+}
+/* A year written next to "Pakistan" in a saved SEO title or description
+   ("Price in Pakistan 2026") is shown as the running year. Other years
+   (a model year, a date) are left alone. */
+export function withCurrentYear(text: string | null | undefined, now: Date = new Date()): string | null {
+  if (text == null) return null;
+  return String(text).replace(/(pakistan[\s,–—-]*)(20\d\d)\b/gi, (_m, pre: string) => `${pre}${currentYearPK(now)}`);
+}
+export function seoProductTitle(name: string | null | undefined, now: Date = new Date()): string {
+  return `${cleanProductName(name)} – Price in Pakistan ${currentYearPK(now)} | TechnoX`;
 }
