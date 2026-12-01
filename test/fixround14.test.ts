@@ -244,11 +244,12 @@ describe("fix round 14 — PDF pp. 10 + 13", () => {
   });
 
   it("G12-10: book-visit alias validates against /trade-ins/slots and sets visit_booked", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-01T07:00:00Z")); // a Tuesday: Sunday is days away
     const res = await app.inject({ method: "POST", url: "/trade-ins/11/book-visit",
       payload: { day: "Sun", time: "14:00", phone: "03001234567" } });
     expect(res.statusCode).toBe(200);
     expect(res.json().status).toBe("visit_booked");
-    expect(res.json().visit.slot).toBe("Sun 2:00pm");
+    expect(res.json().visit.slot).toBe("Sun 6 Dec, 2:00pm"); vi.useRealTimers();
     tradeinRow = baseTradein();
     const bad = await app.inject({ method: "POST", url: "/trade-ins/11/book-visit",
       payload: { day: "Sun", time: "21:30", phone: "03001234567" } });
