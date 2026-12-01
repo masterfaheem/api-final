@@ -7,6 +7,7 @@ import { requirePerm } from "../lib/auth.js";
 import { HttpError, badRequest, notFound } from "../lib/errors.js";
 import { safeJson } from "../lib/safeJson.js";
 import { normalizePhone } from "../lib/text.js";
+import { accountFromRequest } from "../lib/accounts.js";
 
 /* ============================================================
    Generic website requests: one inbox for the website's
@@ -76,10 +77,24 @@ function ticketDescription(d: Record<string, unknown>, phone: string | null, cod
   if (problem) lines.push(problem);
   const labelled: [string, unknown][] = [
     ["Laptop", d.model],
+    ["Serial", d.serial],
     ["Invoice/order", d.invoice],
     ["Purchase date", d.purchaseDate ?? d.purchase_date],
+    /* 1 Dec 2026: warranty claim fields (customer side) */
+    ["Warranty", d.warrantyStatus],
+    ["Battery cover", d.batteryCover],
+    ["Issue type", d.issueType],
+    ["Since", d.since],
+    ["Battery backup now", d.batteryBackup],
+    ["Service", d.serviceMode],
+    ["Pickup address", d.address],
+    ["Photos / video", d.media],
     ["Phone", phone],
     ["Reference code", code],
+    /* team side, worked out at submission */
+    ["Labels", d.labels],
+    ["Earlier claims", d.earlierClaims],
+    ["Source", d.source],
   ];
   for (const [label, v] of labelled) {
     const s = String(v ?? "").trim();
@@ -89,6 +104,7 @@ function ticketDescription(d: Record<string, unknown>, phone: string | null, cod
 }
 
 async function syncTicketToCrm(code: string, name: string, phone: string | null, details: Record<string, unknown>, kind: "support" | "warranty") {
+  // eslint-disable-next-line no-param-reassign
   /* P2-A10 (QA-3): the sync result is now RECORDED on the web-request
      row (migration 013: crm_sync_status / crm_synced_at /
      crm_sync_error), so a failed sync is visible in the admin list
@@ -103,10 +119,55 @@ async function syncTicketToCrm(code: string, name: string, phone: string | null,
     /* category is inlined, not bound: it is this function's own
        "support" | "warranty" enum, never user input — and the
        brief-r2 test asserts the literal is in the SQL. */
-    await q(
-      `INSERT INTO tickets (company_id, ticket_code, ticket_type, subject, description, customer_name, customer_phone, category, priority, status, source)
-       VALUES (?, ?, 'general', ?, ?, ?, ?, '${category}', 'medium', 'open', 'website')`,
-      [C(), code, subject, ticketDescription(details, phone, code), name, phone]);
+    /* 1 Dec 2026 (Faheem): a warranty claim arrives already sorted for
+       the team — labels (in / out of warranty, repeat issue, repeat
+       customer, source), priority and the reply-by time. */
+    let priority = "medium";
+    let tags: string | null = null;
+    let slaHours: number | null = null;
+    if (kind === "warranty") {
+      const t = await warrantyTriage(phone, details);
+      priority = t.priority; tags = t.tags; slaHours = t.slaHours;
+      details = { ...details, labels: t.labelText, earlierClaims: t.earlier, source: String(details.source ?? "") || "Website" };
+    }
+    try {
+      await q(
+        `INSERT INTO tickets (company_id, ticket_code, ticket_type, subject, description, customer_name, customer_phone, category, priority, status, source, tags, sla_hours, due_date)
+         VALUES (?, ?, '${kind === "warranty" ? "warranty" : "general"}', ?, ?, ?, ?, '${category}', ?, 'open', 'website', ?, ?, ${slaHours ? "DATE(UTC_TIMESTAMP() + INTERVAL 5 HOUR + INTERVAL ? HOUR)" : "NULL"})`,
+        [C(), code, subject, ticketDescription(details, phone, code), name, phone, priority, tags, slaHours, ...(slaHours ? [slaHours] : [])]);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw e;
+      await q(
+        `INSERT INTO tickets (company_id, ticket_code, ticket_type, subject, description, customer_name, customer_phone, category, priority, status, source)
+         VALUES (?, ?, 'general', ?, ?, ?, ?, '${category}', ?, 'open', 'website')`,
+        [C(), code, subject, ticketDescription(details, phone, code), name, phone, priority]);
+    }
+    /* 1 Dec 2026: a warranty claim also fills the CRM's warranty
+       sheet (ticket_warranty_details) with what the customer gave, so
+       the team continues it there: diagnosis, root cause, service
+       steps, solution. */
+    if (kind === "warranty") {
+      try {
+        const [t] = await q<any[]>(`SELECT id FROM tickets WHERE company_id = ? AND ticket_code = ? LIMIT 1`, [C(), code]);
+        if (t) {
+          const ISSUE_MAP: Record<string, string> = { battery: "Battery", screen: "Display", keyboard: "Keyboard", charging: "Charging", power: "Motherboard", heating: "Heating", software: "Software", other: "Other" };
+          const issueKey = String(details.issueKey ?? "").toLowerCase();
+          const purchase = String(details.purchaseIso ?? "").slice(0, 10);
+          await q(
+            `INSERT INTO ticket_warranty_details (ticket_id, warranty_source, model, serial_no, purchase_date, warranty_status, issue_types, issue_type_other, issue_description, repeat_issue, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [t.id, String(details.source ?? "Website").slice(0, 100), String(details.model ?? "").slice(0, 150) || null,
+             String(details.serial ?? "").slice(0, 100) || null, /^\d{4}-\d{2}-\d{2}$/.test(purchase) ? purchase : null,
+             /^active/i.test(String(details.warrantyStatus ?? "")) ? "in_warranty" : String(details.verified ?? "") === "yes" ? "out_of_warranty" : null,
+             JSON.stringify([ISSUE_MAP[issueKey] ?? "Other"]), ISSUE_MAP[issueKey] ? null : String(details.issueType ?? "").slice(0, 255) || null,
+             String(details.issue ?? "").slice(0, 5000) || null,
+             /repeat issue/i.test(String(details.labels ?? "")) ? 1 : 0,
+             [details.labels, details.serviceMode ? `Service: ${details.serviceMode}` : "", details.media ? `Media: ${details.media}` : ""].filter(Boolean).join("\n").slice(0, 2000) || null]);
+        }
+      } catch (e) {
+        console.warn("[webrequests] warranty sheet not filled for", code, (e as Error).message);
+      }
+    }
     try {
       await q(`UPDATE tx_web_requests SET crm_sync_status = 'synced', crm_synced_at = NOW(), crm_sync_error = NULL WHERE code = ?`, [code]);
     } catch (e) {
@@ -158,7 +219,143 @@ const shape = (r: any) => ({
   crmSyncStatus: r.crm_sync_status ?? null, crmSyncedAt: r.crm_synced_at ?? null, crmSyncError: r.crm_sync_error ?? null,
 });
 
+
+/* ============================================================
+   WARRANTY CLAIMS (1 Dec 2026, Faheem)
+   Customer side: find the laptop by phone + invoice / order /
+   serial (or the signed-in account), its details come filled in.
+   Team side: the ticket arrives with labels, priority and a
+   reply-by time worked out from the record.
+============================================================ */
+const DAY_MS = 86400000;
+const BATTERY_COVER_DAYS = 100;
+const fmtDay = (d: Date) => `${d.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+const last10 = (p: string | null | undefined) => String(p ?? "").replace(/\D/g, "").slice(-10);
+
+export type WarrantyDevice = {
+  invoice: string; order: string | null; model: string; serial: string | null;
+  purchasedOn: string; startsOn: string; endsOn: string; active: boolean; daysLeft: number;
+  batteryCoverEndsOn: string; batteryCoverActive: boolean; extendedMonths: number;
+};
+
+const cleanName = (s: string) => s.replace(/\s*[–—|-]?\s*(laptop\s+)?price\s+in\s+pakistan(\s+\d{4})?\s*$/i, "").trim() || s;
+
+export async function findWarrantyDevices(phone: string | null, ref: string | null): Promise<WarrantyDevice[]> {
+  const p10 = last10(phone);
+  if (p10.length !== 10) return [];
+  const r = String(ref ?? "").trim().toUpperCase();
+  const rows = await q<any[]>(
+    `SELECT i.id, i.invoice_number, i.invoice_date, so.order_number,
+            (SELECT MAX(h.delivered_at) FROM crm_order_handovers h WHERE h.invoice_id = i.id) AS delivered_at
+       FROM invoices i
+       JOIN customers c ON c.id = i.customer_id
+       LEFT JOIN sales_orders so ON so.id = i.sales_order_id
+      WHERE i.company_id = ? AND i.status <> 'cancelled'
+        AND RIGHT(REPLACE(REPLACE(REPLACE(IFNULL(c.phone,''),'-',''),' ',''),'+',''), 10) = ?
+      ORDER BY i.id DESC LIMIT 20`,
+    [C(), p10]).catch(async (e) => {
+      if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR" && (e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e;
+      return q<any[]>(
+        `SELECT i.id, i.invoice_number, i.invoice_date, NULL AS order_number, NULL AS delivered_at
+           FROM invoices i JOIN customers c ON c.id = i.customer_id
+          WHERE i.company_id = ? AND i.status <> 'cancelled'
+            AND RIGHT(REPLACE(REPLACE(REPLACE(IFNULL(c.phone,''),'-',''),' ',''),'+',''), 10) = ?
+          ORDER BY i.id DESC LIMIT 20`, [C(), p10]);
+    });
+  const out: WarrantyDevice[] = [];
+  for (const inv of rows) {
+    const items = await q<any[]>(
+      `SELECT ii.description, ii.product_id, p.name AS product_name, COALESCE(w.warranty_days, 100) AS wdays,
+              (SELECT GROUP_CONCAT(u.serial SEPARATOR ', ') FROM crm_units u WHERE u.invoice_id = ii.invoice_id AND u.product_id = ii.product_id) AS unit_serials
+         FROM invoice_items ii
+         LEFT JOIN products p ON p.id = ii.product_id
+         LEFT JOIN tx_product_web w ON w.product_id = ii.product_id
+        WHERE ii.invoice_id = ?`, [inv.id]).catch(() => [] as any[]);
+    let serialCol: Record<string, string> = {};
+    try {
+      const sr = await q<any[]>(`SELECT description, serial FROM invoice_items WHERE invoice_id = ? AND serial IS NOT NULL`, [inv.id]);
+      serialCol = Object.fromEntries(sr.map((x) => [String(x.description), String(x.serial)]));
+    } catch { /* column not added yet */ }
+    const extended = items.reduce((m, it) => {
+      const hit = /extended\s+warranty[^0-9]*(\d+)\s*month/i.exec(String(it.description ?? ""));
+      return hit ? Math.max(m, Number(hit[1])) : m;
+    }, 0);
+    for (const it of items) {
+      const name = String(it.product_name ?? it.description ?? "");
+      if (!it.product_id || /warranty|upgrade|ram|ssd|charger|bag|mouse/i.test(String(it.description ?? "")) && !/latitude|elitebook|thinkpad|probook|precision|zbook|laptop|notebook|macbook|xps|vostro|inspiron|ideapad|yoga|surface/i.test(name)) continue;
+      const purchased = new Date(inv.invoice_date);
+      const start = inv.delivered_at ? new Date(inv.delivered_at) : purchased;
+      const base = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
+      const end = new Date(base.getTime() + Number(it.wdays || 100) * DAY_MS);
+      if (extended) end.setUTCMonth(end.getUTCMonth() + extended);
+      const battEnd = new Date(base.getTime() + BATTERY_COVER_DAYS * DAY_MS);
+      const now = Date.now();
+      out.push({
+        invoice: String(inv.invoice_number), order: inv.order_number ? String(inv.order_number) : null,
+        model: cleanName(name).slice(0, 150),
+        serial: serialCol[String(it.description)] || (it.unit_serials ? String(it.unit_serials) : null),
+        purchasedOn: fmtDay(purchased), startsOn: fmtDay(base), endsOn: fmtDay(end),
+        active: now < end.getTime(), daysLeft: Math.max(0, Math.ceil((end.getTime() - now) / DAY_MS)),
+        batteryCoverEndsOn: fmtDay(battEnd), batteryCoverActive: now < battEnd.getTime(), extendedMonths: extended,
+      });
+    }
+  }
+  if (!r) return out;
+  return out.filter((d) => d.invoice.toUpperCase() === r || (d.order ?? "").toUpperCase() === r || (d.serial ?? "").toUpperCase().split(/,\s*/).includes(r));
+}
+
+export async function warrantyTriage(phone: string | null, d: Record<string, unknown>) {
+  const p10 = last10(phone);
+  const serial = String(d.serial ?? "").trim();
+  const invoice = String(d.invoice ?? "").trim();
+  let earlierCustomer = 0;
+  let sameDevice: string[] = [];
+  try {
+    if (p10.length === 10) {
+      const r = await q<any[]>(`SELECT COUNT(*) AS n FROM tickets WHERE company_id = ? AND RIGHT(REPLACE(REPLACE(IFNULL(customer_phone,''),'-',''),' ',''), 10) = ?`, [C(), p10]);
+      earlierCustomer = Number(r[0]?.n) || 0;
+    }
+    if (serial || invoice) {
+      const conds: string[] = []; const args: unknown[] = [C()];
+      if (serial) { conds.push("description LIKE ?"); args.push(`%Serial: ${serial}%`); }
+      if (invoice) { conds.push("description LIKE ?"); args.push(`%Invoice/order: ${invoice}%`); }
+      const r = await q<any[]>(`SELECT ticket_code FROM tickets WHERE company_id = ? AND category = 'warranty' AND (${conds.join(" OR ")}) ORDER BY id DESC LIMIT 5`, args);
+      sameDevice = r.map((x) => String(x.ticket_code));
+    }
+  } catch (e) {
+    console.warn("[warranty triage]", (e as Error).message);
+  }
+  const inWarranty = /^active/i.test(String(d.warrantyStatus ?? ""));
+  const verified = String(d.verified ?? "") === "yes";
+  const urgent = /turn on|power|dead|no display|not starting/i.test(String(d.issueType ?? ""));
+  const labels: string[] = [];
+  labels.push(verified ? (inWarranty ? "In warranty" : "Warranty ended") : "Not verified (typed by customer)");
+  if (sameDevice.length) labels.push("Repeat issue");
+  if (earlierCustomer > 0) labels.push("Repeat customer");
+  labels.push(String(d.source ?? "") || "Website");
+  const priority = urgent || sameDevice.length ? "high" : inWarranty ? "medium" : "low";
+  const slaHours = priority === "high" ? 24 : priority === "medium" ? 48 : 72;
+  return {
+    priority, slaHours,
+    tags: labels.map((l) => l.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")).join(",").slice(0, 255),
+    labelText: labels.join(" · "),
+    earlier: [sameDevice.length ? `same laptop: ${sameDevice.join(", ")}` : "", earlierCustomer ? `${earlierCustomer} earlier ticket${earlierCustomer === 1 ? "" : "s"} from this number` : ""].filter(Boolean).join(" · ") || "none",
+  };
+}
+
 export async function webRequestRoutes(app: FastifyInstance) {
+  /* customer: find my laptop for a warranty claim — phone + invoice /
+     order / serial, or the signed-in account's phone */
+  app.get("/warranty/lookup", { config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
+    const qs = z.object({ phone: z.string().trim().max(30).optional(), ref: z.string().trim().max(60).optional() }).parse(req.query ?? {});
+    const account = await accountFromRequest(req).catch(() => null);
+    const phone = account?.phone ?? (qs.phone ? normalizePhone(qs.phone) : null);
+    if (!phone) throw badRequest("Please enter the mobile number used on the purchase");
+    if (!account && !qs.ref) throw badRequest("Please enter your invoice / order number or the laptop's serial number");
+    const devices = await findWarrantyDevices(phone, account && !qs.ref ? null : qs.ref ?? null);
+    return { devices, signedIn: !!account };
+  });
+
   /* a customer submits one of the website forms */
   app.post("/web/requests", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     await ensureTable();
