@@ -190,10 +190,10 @@ describe("server — PDF re-audit fixes", () => {
 
   /* ---------- 3+4+5. orders: total, ETA, reservation ---------- */
   describe("orders — total, delivery ETA, 24h reservation", () => {
-    it("deliveryEtaFor: Lahore 1–2 days, other cities 2–4 days, same-day Today", () => {
-      expect(deliveryEtaFor("Lahore")).toBe("1–2 days");
-      expect(deliveryEtaFor("lahore")).toBe("1–2 days");
-      expect(deliveryEtaFor("Karachi")).toBe("2–4 days");
+    it("deliveryEtaFor: Lahore within 24 hours, other cities 2–3 days, same-day Today", () => {
+      expect(deliveryEtaFor("Lahore")).toBe("Within 24 hours");
+      expect(deliveryEtaFor("lahore")).toBe("Within 24 hours");
+      expect(deliveryEtaFor("Karachi")).toBe("2–3 days");
       expect(deliveryEtaFor("Lahore", "same_day")).toBe("Today");
     });
     it("orderReservationExpiresAt is placedAt + 24h exactly", () => {
@@ -205,7 +205,7 @@ describe("server — PDF re-audit fixes", () => {
       expect(res.statusCode).toBe(200);
       const b = res.json();
       expect(b.total).toBe(48499);
-      expect(b.deliveryEta).toBe("1–2 days");
+      expect(b.deliveryEta).toBe("Within 24 hours");
       expect(typeof b.reservationExpiresAt).toBe("string");
     });
     it("/account/orders total includes the delivery fee (was Rs 500 short)", async () => {
@@ -214,7 +214,7 @@ describe("server — PDF re-audit fixes", () => {
       const b = res.json()[0];
       expect(b.total).toBe(48499);
       expect(b.deliveryFee).toBe(500);
-      expect(b.deliveryEta).toBe("1–2 days");
+      expect(b.deliveryEta).toBe("Within 24 hours");
       expect(typeof b.reservationExpiresAt).toBe("string");
     });
     it("sweepExpiredOrderReservations releases an awaiting order past its reservation", async () => {
@@ -366,5 +366,15 @@ describe("server — PDF re-audit fixes", () => {
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ ok: true, images: [] });
     });
+  });
+});
+
+describe("cleanProductName (Q3)", async () => {
+  const { cleanProductName, seoProductTitle } = await import("../src/lib/text.js");
+  it("drops the SEO tail and keeps it for the title", () => {
+    expect(cleanProductName("Dell Latitude 5400 Core i5 8th Gen – Price in Pakistan 2026")).toBe("Dell Latitude 5400 Core i5 8th Gen");
+    expect(cleanProductName("HP EliteBook 840 G5 Laptop Price in Pakistan")).toBe("HP EliteBook 840 G5");
+    expect(cleanProductName("Lenovo ThinkPad T480")).toBe("Lenovo ThinkPad T480");
+    expect(seoProductTitle("Lenovo ThinkPad T480")).toMatch(/^Lenovo ThinkPad T480 – Price in Pakistan \d{4} \| TechnoX$/);
   });
 });
