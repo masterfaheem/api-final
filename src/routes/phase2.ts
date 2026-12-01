@@ -1328,11 +1328,22 @@ export async function phase2Routes(app: FastifyInstance) {
     let v3: { point: number; low: number; high: number; validUntil: string; breakdown: unknown; approval: string } | null = null;
     /* 25 Nov 2026: matching to OUR product prices from OUR purchase
        price (basis "stock"), not its sale price */
-    if (t.v3_point != null && t.sent_low == null && t.sent_high == null && purchasePrice != null && purchasePrice > 0) {
+    /* 1 Dec 2026: a matched product with no purchase price used to
+       leave the old (possibly wrong) range in place. Now the range is
+       re-worked from the same basis a new request gets — the lowest
+       market price / our catalogue price for this model. */
+    let basisPrice: number | null = purchasePrice;
+    let basisKind: "stock" | "market" = "stock";
+    let basisNote: string | null = null;
+    if (basisPrice == null) {
+      const f = await findTradeinBasis(String(t.company ?? ""), String(t.model ?? ""), t.processor ?? null).catch(() => null);
+      if (f && f.price > 0) { basisPrice = f.price; basisKind = f.basis; basisNote = f.note; }
+    }
+    if (t.v3_point != null && t.sent_low == null && t.sent_high == null && basisPrice != null && basisPrice > 0) {
       const inputs = v3InputsFromBreakdown(safeJson<Record<string, unknown>>(t.v3_breakdown, {}, t.id), t);
       if (inputs) {
         const [pn] = await q<any[]>(`SELECT name FROM products WHERE id = ?`, [p.id]);
-        const out = valueTradeIn({ resalePrice: purchasePrice, ...inputs, basis: "stock", basisNote: `our purchase price, ${pn?.name ?? "product"} #${p.id}` },
+        const out = valueTradeIn({ resalePrice: basisPrice, ...inputs, basis: basisKind, basisNote: basisNote ?? `our purchase price, ${pn?.name ?? "product"} #${p.id}` },
           resolveValuationRules(await getSetting("valuation")));
         v3 = { point: out.point, low: out.low, high: out.high, validUntil: out.validUntil, breakdown: out.breakdown, approval: out.approval };
       }
