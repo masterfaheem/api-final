@@ -63,8 +63,8 @@ const reports: Record<string, Report> = {
                           GROUP BY i2.id, i2.discount_total) x), 0) AS profit
          FROM invoices i WHERE i.company_id = ? AND i.invoice_date BETWEEN ? AND ? AND i.status NOT IN ('cancelled','draft','void')`,
       [C(), p.from, p.to, C(), p.from, p.to]);
-    const [o] = await q<any[]>(`SELECT COUNT(*) AS n, COALESCE(SUM(total - discount), 0) AS t FROM tx_online_orders WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ?`, [C(), p.from, p.to]);
-    const byCh = await q<any[]>(`SELECT channel, COUNT(*) AS n FROM tx_online_orders WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ? GROUP BY channel`, [C(), p.from, p.to]);
+    const [o] = await q<any[]>(`SELECT COUNT(*) AS n, COALESCE(SUM(total - discount), 0) AS t FROM tx_online_orders WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ?`, [C(), p.from, p.to]);
+    const byCh = await q<any[]>(`SELECT channel, COUNT(*) AS n FROM tx_online_orders WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ? GROUP BY channel`, [C(), p.from, p.to]);
     const ch = byCh.map((r) => `${r.n} ${r.channel}`).join(", ");
     if (!money(a)) return { intent: "sales", period: p, restricted: true, answer: `${p.label}: ${s.n} invoices in the CRM and ${o.n} online orders${ch ? ` (${ch})` : ""}. Amounts are hidden for your role.` };
     return { intent: "sales", period: p, answer:
@@ -103,8 +103,8 @@ const reports: Record<string, Report> = {
   },
 
   async visitors(p) {
-    const [t] = await q<any[]>(`SELECT COUNT(DISTINCT visitor_id) AS v FROM tx_events WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ?`, [C(), p.from, p.to]);
-    const cities = await q<any[]>(`SELECT COALESCE(city, 'Unknown') AS city, COUNT(DISTINCT visitor_id) AS v FROM tx_events WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ? GROUP BY COALESCE(city, 'Unknown') ORDER BY v DESC LIMIT 6`, [C(), p.from, p.to]);
+    const [t] = await q<any[]>(`SELECT COUNT(DISTINCT visitor_id) AS v FROM tx_events WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ?`, [C(), p.from, p.to]);
+    const cities = await q<any[]>(`SELECT COALESCE(city, 'Unknown') AS city, COUNT(DISTINCT visitor_id) AS v FROM tx_events WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ? GROUP BY COALESCE(city, 'Unknown') ORDER BY v DESC LIMIT 6`, [C(), p.from, p.to]);
     return { intent: "visitors", period: p, answer: `${t.v} people visited the website and app ${p.label}. ` + (cities.length ? "By city: " + cities.map((c) => `${c.city} ${c.v}`).join(", ") + "." : ""),
       table: { columns: ["City", "Visitors"], rows: cities.map((c) => [c.city, Number(c.v)]) } };
   },
@@ -117,7 +117,7 @@ const reports: Record<string, Report> = {
          LEFT JOIN (SELECT DISTINCT o.visitor_id, soi.product_id FROM tx_online_orders o
                       JOIN sales_order_items soi ON soi.sales_order_id = o.sales_order_id WHERE o.visitor_id IS NOT NULL) b
            ON b.visitor_id = e.visitor_id AND b.product_id = e.product_id
-        WHERE e.company_id = ? AND e.type = 'product_view' AND DATE(e.created_at) BETWEEN ? AND ?
+        WHERE e.company_id = ? AND e.type = 'product_view' AND DATE(e.created_at + INTERVAL 5 HOUR) BETWEEN ? AND ?
         GROUP BY pr.id, pr.name ORDER BY COUNT(DISTINCT e.visitor_id) - COUNT(DISTINCT b.visitor_id) DESC LIMIT 5`, [C(), p.from, p.to]);
     if (!rows.length) return { intent: "notBought", period: p, answer: `No product views recorded ${p.label}.` };
     return { intent: "notBought", period: p, answer: `Most looked at but not bought (${p.label}): ` + rows.map((r) => `${r.name} (${r.viewers} viewed, ${r.buyers} bought)`).join(", ") + ". Check price or photos on these.",
@@ -125,7 +125,7 @@ const reports: Record<string, Report> = {
   },
 
   async leads(p) {
-    const rows = await q<any[]>(`SELECT COALESCE(source, 'other') AS source, COUNT(*) AS n, SUM(status = 'won') AS won FROM crm_leads WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ? GROUP BY COALESCE(source, 'other') ORDER BY n DESC`, [C(), p.from, p.to]);
+    const rows = await q<any[]>(`SELECT COALESCE(source, 'other') AS source, COUNT(*) AS n, SUM(status = 'won') AS won FROM crm_leads WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ? GROUP BY COALESCE(source, 'other') ORDER BY n DESC`, [C(), p.from, p.to]);
     const total = rows.reduce((s, r) => s + Number(r.n), 0), won = rows.reduce((s, r) => s + Number(r.won), 0);
     return { intent: "leads", period: p, answer: `${total} leads ${p.label}, ${won} won. ` + (rows.length ? "From: " + rows.map((r) => `${r.source} ${r.n}`).join(", ") + "." : ""),
       table: { columns: ["Source", "Leads", "Won"], rows: rows.map((r) => [r.source, Number(r.n), Number(r.won)]) } };
@@ -133,8 +133,8 @@ const reports: Record<string, Report> = {
 
   async chats(p) {
     const [c] = await q<any[]>(
-      `SELECT COUNT(*) AS n, SUM(status = 'waiting_staff') AS waiting, SUM(handled_by = 'ai' AND status <> 'waiting_staff') AS ai FROM tx_conversations WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ?`, [C(), p.from, p.to]);
-    const topics = await q<any[]>(`SELECT COALESCE(topic, 'general') AS t, COUNT(*) AS n FROM tx_conversations WHERE company_id = ? AND DATE(created_at) BETWEEN ? AND ? GROUP BY COALESCE(topic, 'general') ORDER BY n DESC`, [C(), p.from, p.to]);
+      `SELECT COUNT(*) AS n, SUM(status = 'waiting_staff') AS waiting, SUM(handled_by = 'ai' AND status <> 'waiting_staff') AS ai FROM tx_conversations WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ?`, [C(), p.from, p.to]);
+    const topics = await q<any[]>(`SELECT COALESCE(topic, 'general') AS t, COUNT(*) AS n FROM tx_conversations WHERE company_id = ? AND DATE(created_at + INTERVAL 5 HOUR) BETWEEN ? AND ? GROUP BY COALESCE(topic, 'general') ORDER BY n DESC`, [C(), p.from, p.to]);
     return { intent: "chats", period: p, answer: `${c.n} chats ${p.label}: AI handled ${Number(c.ai ?? 0)}, ${Number(c.waiting ?? 0)} waiting for staff now. Topics: ${topics.map((t) => `${t.t} ${t.n}`).join(", ") || "none"}.` };
   },
 
