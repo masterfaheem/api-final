@@ -313,7 +313,7 @@ export async function agentReply(conv: AgentConv, text: string, opts: AgentOptio
 
   /* 6. general shop questions */
   if (has(t, "warranty", "guarantee", "return", "wapis", "exchange")) {
-    return { body: "Har laptop par 100 din warranty aur 7 din money back / exchange bina katoti ke.", topic: "buying" };
+    return { body: "Har laptop par 100 din warranty hai. Delivery ke 7 din ke andar koi technical kharabi nikle to bina katoti exchange ya refund.", topic: "buying" };
   }
   if (has(t, "address", "location", "shop", "kahan", "timing", "time", "visit")) {
     /* Fix round 2 (14 Nov 2026): the old reply printed the phone number
@@ -446,7 +446,7 @@ export function isNonAnswerReply(body: string | null | undefined, instructions: 
 const LAPTOP_WORDS: (string | RegExp)[] = LAPTOP_SIGNALS;
 
 function helpMenu(): string {
-  return "Ji, main yahan hoon — bataiye kis cheez mein madad karoon? Main aap ko laptop dhoondh kar de sakta hoon (brand, use ya budget batayein — jaise 'Dell i5 under 60k'), order ka status tracking code se bata sakta hoon, aur warranty, delivery ya shop timing ki maloomat de sakta hoon. Har laptop par 100 din warranty aur 7 din money back hai. Aap laptop kis kaam ke liye chahte hain aur budget kya hai?";
+  return "Ji, main yahan hoon — bataiye kis cheez mein madad karoon? Main aap ko laptop dhoondh kar de sakta hoon (brand, use ya budget batayein — jaise 'Dell i5 under 60k'), order ka status tracking code se bata sakta hoon, aur warranty, delivery ya shop timing ki maloomat de sakta hoon. Har laptop par 100 din warranty hai, aur 7 din ke andar technical kharabi par exchange ya refund. Aap laptop kis kaam ke liye chahte hain aur budget kya hai?";
 }
 
 export async function takebackReply(conv: AgentConv, text: string | null, mediaType: string | null): Promise<AgentReply> {
