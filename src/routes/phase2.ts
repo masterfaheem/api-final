@@ -53,12 +53,34 @@ export function slotInShopHours(day: string, time: string, visitMinutes = 15): b
 }
 export function shopHoursText(): string { return "Mon–Sat 11:00 AM–11:00 PM, Sunday 2:00–7:00 PM"; }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/* 1 Dec 2026 (Faheem): a visit slot carries its real date —
+   "Wed 2 Dec, 2:00pm" — not just a weekday. The next date for a
+   weekday in Pakistan time: today if the slot time has not passed,
+   else the coming one. Exported for tests. */
+export function nextSlotDate(day: string, time: string, now = Date.now()): Date {
+  const pk = new Date(now + 5 * 3600 * 1000);
+  const want = PKT_DAY_NAMES.findIndex((d) => d.toLowerCase() === day.trim().slice(0, 3).toLowerCase());
+  let add = (want - pk.getUTCDay() + 7) % 7;
+  const nowMin = pk.getUTCHours() * 60 + pk.getUTCMinutes();
+  if (add === 0 && hhmmToMin(time) <= nowMin) add = 7;
+  return new Date(Date.UTC(pk.getUTCFullYear(), pk.getUTCMonth(), pk.getUTCDate() + add));
+}
+export function slotDateLabel(d: Date): string { return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; }
+
 export function isInspectionToday(slot: string | null, now = Date.now()): boolean {
   if (!slot) return false;
-  const token = slot.trim().split(/\s+/)[0]?.toLowerCase();
+  const parts = slot.trim().replace(/,/g, " ").split(/\s+/);
+  const token = parts[0]?.toLowerCase();
   if (!token) return false;
-  const today = new Date(now + 5 * 3600 * 1000).getUTCDay();
-  return token === PKT_DAY_NAMES[today].toLowerCase() || token === PKT_DAY_FULL[today].toLowerCase();
+  const pk = new Date(now + 5 * 3600 * 1000);
+  const today = pk.getUTCDay();
+  const dayOk = token === PKT_DAY_NAMES[today].toLowerCase() || token === PKT_DAY_FULL[today].toLowerCase();
+  /* slots booked since 1 Dec 2026 carry the date: "Wed 2 Dec, 2:00pm" */
+  if (dayOk && /^\d{1,2}$/.test(parts[1] ?? "") && MONTHS.includes(parts[2] ?? "")) {
+    return Number(parts[1]) === pk.getUTCDate() && parts[2] === MONTHS[pk.getUTCMonth()];
+  }
+  return dayOk;
 }
 
 /* Fix round 14 (PDF §10, G13-1): market-price staleness — a price is
@@ -629,6 +651,13 @@ export async function phase2Routes(app: FastifyInstance) {
       days, times, displayTimes: times.map(fmtSlotTime),
       timesByDay,
       displayTimesByDay: Object.fromEntries(Object.entries(timesByDay).map(([d, ts]) => [d, ts.map(fmtSlotTime)])),
+      /* 1 Dec 2026: the real date each day button stands for (the
+         next one in Pakistan time), e.g. { Wed: "Wed 2 Dec" } */
+      dateLabelByDay: Object.fromEntries(days.map((d) => {
+        const ts = timesByDay[d];
+        const last = ts[ts.length - 1];
+        return [d, `${d} ${slotDateLabel(nextSlotDate(d, last))}`];
+      })),
       shopHours: shopHoursText(),
       note: `Shop hours: ${shopHoursText()}. The visit takes about 15 minutes.`,
     };
@@ -657,7 +686,13 @@ export async function phase2Routes(app: FastifyInstance) {
       const ok = slotsInHours(s)[b.day] ?? [];
       throw badRequest(`The shop is closed at that time on ${b.day} (shop hours: ${shopHoursText()}).${ok.length ? ` Times on ${b.day}: ${ok.map(fmtSlotTime).join(", ")}` : ""}`);
     }
-    const slot = `${b.day} ${fmtSlotTime(b.time)}`;
+    /* today's label means today: a time already gone today is refused,
+       not silently moved a week ahead */
+    const lastToday = (slotsInHours(s)[b.day] ?? []).slice(-1)[0];
+    if (lastToday && nextSlotDate(b.day, lastToday).getTime() !== nextSlotDate(b.day, b.time).getTime()) {
+      throw badRequest("That time has already passed today — please pick a later time or another day");
+    }
+    const slot = `${b.day} ${slotDateLabel(nextSlotDate(b.day, b.time))}, ${fmtSlotTime(b.time)}`;
     await q(`UPDATE tx_tradeins SET visit_slot = ?, visit_booked_at = NOW(), status = 'visit_booked' WHERE id = ?`, [slot, id]);
     const [row] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ?`, [id]);
     return tradeinShape(row);

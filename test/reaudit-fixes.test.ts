@@ -389,3 +389,17 @@ describe("current year in SEO (1 Dec 2026)", async () => {
     expect(seoProductTitle("HP 840 G5", ny)).toBe("HP 840 G5 – Price in Pakistan 2027 | TechnoX");
   });
 });
+
+describe("visit slot dates (1 Dec 2026)", async () => {
+  process.env.DB_PASSWORD ||= "x";
+  const { nextSlotDate, slotDateLabel, isInspectionToday } = await import("../src/routes/phase2.js");
+  it("next date in Pakistan time", () => {
+    const now = Date.parse("2026-12-01T12:00:00Z"); // Tue 5:00pm PKT
+    expect(slotDateLabel(nextSlotDate("Wed", "14:00", now))).toBe("2 Dec");
+    expect(slotDateLabel(nextSlotDate("Tue", "20:00", now))).toBe("1 Dec");
+    expect(slotDateLabel(nextSlotDate("Tue", "11:00", now))).toBe("8 Dec");
+    expect(isInspectionToday("Tue 1 Dec, 8:00pm", now)).toBe(true);
+    expect(isInspectionToday("Tue 8 Dec, 8:00pm", now)).toBe(false);
+    expect(isInspectionToday("Tue 8:00pm", now)).toBe(true);
+  });
+});

@@ -382,9 +382,10 @@ describe("server — Design v3.0", () => {
       expect(res.json().note).toMatch(/Sunday 2:00–7:00 PM/);
     });
     it("booking a visit stores the slot and flips status to visit_booked", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-01T07:00:00Z")); // a Tuesday: Sunday is days away
       const res = await app.inject({ method: "POST", url: "/trade-ins/11/visit", payload: { day: "Sun", time: "14:00", phone: "03001234567" } });
       expect(res.statusCode).toBe(200);
-      expect(res.json().visit.slot).toBe("Sun 2:00pm");
+      expect(res.json().visit.slot).toBe("Sun 6 Dec, 2:00pm"); vi.useRealTimers();
       expect(typeof res.json().visit.bookedAt).toBe("string");
       expect(res.json().status).toBe("visit_booked");
     });
