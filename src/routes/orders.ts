@@ -8,7 +8,7 @@ import { requirePerm } from "../lib/auth.js";
 import { logAudit } from "../lib/audit.js";
 import { badRequest, HttpError, notFound } from "../lib/errors.js";
 import { AVAILABLE_SQL } from "../lib/stock.js";
-import { invalidateCatalogCache } from "./catalog.js";
+import { invalidateCatalogCache, PARTNER_ORDERED_SQL } from "./catalog.js";
 import { cleanProductName, normalizePhone } from "../lib/text.js";
 import { accountFromRequest, pointsBalance, type AccountCtx } from "../lib/accounts.js";
 import { addMessage, linkOrderToChat } from "../lib/chat.js";
@@ -404,6 +404,10 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
       } else {
         const l = await one(c, `SELECT * FROM tx_listings WHERE id = ? AND company_id = ? AND visible = 1 AND status <> 'closed' FOR UPDATE`, [it.listingId, C()]);
         if (!l || l.type !== "partner" || !l.buy_enabled || l.expected_price == null) throw badRequest("This listing can only be pre-booked, not bought yet");
+        /* 2 Dec 2026: never sell more partner units than the partner has */
+        const used = await one(c, `SELECT ${PARTNER_ORDERED_SQL("l")} AS n FROM tx_listings l WHERE l.id = ?`, [l.id]);
+        const left = Math.max(0, Number(l.units) - Number(used?.n ?? 0));
+        if (left < it.qty) throw badRequest(left > 0 ? `Only ${left} left of ${l.title}` : `${l.title} is sold out`);
         lines.push({ productId: null, description: `${l.title} (partner stock ${l.code})`, qty: it.qty, price: Number(l.expected_price),
           note: `Partner stock ${l.code}: ships from partner in ${l.ships_in_days ?? "?"} days` });
       }

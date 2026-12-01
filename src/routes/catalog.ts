@@ -65,7 +65,15 @@ const LISTING_STATUS_TEXT: Record<string, string> = {
   ordered: "Ordered", on_the_way: "On the way", at_customs: "At customs",
   received_testing: "Arrived, being tested", at_partner: "Ships in a few days",
 };
+/* 2 Dec 2026: partner units already ordered (orders that are not
+   cancelled). The order line carries "(partner stock <code>)". */
+export const PARTNER_ORDERED_SQL = (alias: string) =>
+  `COALESCE((SELECT SUM(soi.quantity) FROM sales_order_items soi JOIN sales_orders so ON so.id = soi.sales_order_id
+     WHERE so.company_id = ${alias}.company_id AND LOWER(COALESCE(so.status, '')) <> 'cancelled'
+       AND soi.description LIKE CONCAT('%(partner stock ', ${alias}.code, ')')), 0)`;
+
 function listingCard(r: any) {
+  const left = r.type === "partner" && r.ordered != null ? Math.max(0, Number(r.units) - Number(r.ordered)) : null;
   return {
     id: r.id, slug: r.slug, type: r.type, title: r.title, brand: r.brand,
     specs: { cpu: r.cpu, ram: r.ram, storage: r.storage, screen: r.screen },
@@ -73,7 +81,8 @@ function listingCard(r: any) {
     eta: r.eta ?? null, shipsInDays: r.ships_in_days,
     statusText: LISTING_STATUS_TEXT[r.status] ?? r.status,
     canPrebook: !!r.prebook_enabled, prebookAmount: Number(r.prebook_amount),
-    canBuy: r.type === "partner" && !!r.buy_enabled, images: json(r.images, r.id),
+    canBuy: r.type === "partner" && !!r.buy_enabled && (left == null || left > 0), images: json(r.images, r.id),
+    unitsLeft: left,
     waiting: Number(r.waiting ?? 0),
   };
 }
@@ -283,7 +292,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     return rows.map((r) => ({ id: r.id, name: r.name, products: Number(r.products), totalProducts: Number(r.total_products) }));
   });
 
-  const LISTING_SELECT = `SELECT l.*, (SELECT COUNT(*) FROM tx_listing_requests r WHERE r.listing_id = l.id AND r.kind = 'notify') AS waiting FROM tx_listings l`;
+  const LISTING_SELECT = `SELECT l.*, (SELECT COUNT(*) FROM tx_listing_requests r WHERE r.listing_id = l.id AND r.kind = 'notify') AS waiting, ${PARTNER_ORDERED_SQL("l")} AS ordered FROM tx_listings l`;
 
   app.get("/catalog/listings", async (req) => {
     const { type } = z.object({ type: z.enum(["incoming", "partner"]).optional() }).parse(req.query);
@@ -594,11 +603,14 @@ export async function catalogRoutes(app: FastifyInstance) {
     const rows = await q<any[]>(
       `SELECT l.*, po.po_number,
               (SELECT COUNT(*) FROM tx_listing_requests r WHERE r.listing_id = l.id AND r.kind = 'prebook') AS prebooked,
-              (SELECT COUNT(*) FROM tx_listing_requests r WHERE r.listing_id = l.id AND r.kind = 'notify') AS waiting
+              (SELECT COUNT(*) FROM tx_listing_requests r WHERE r.listing_id = l.id AND r.kind = 'notify') AS waiting,
+              ${PARTNER_ORDERED_SQL("l")} AS ordered
          FROM tx_listings l LEFT JOIN purchase_orders po ON po.id = l.purchase_order_id
         WHERE l.company_id = ? ORDER BY l.status = 'closed', l.id DESC`, [C()]);
     return rows.map((r) => ({ ...listingCard(r), code: r.code, status: r.status, visible: !!r.visible, units: r.units,
-      poNumber: r.po_number, partnerName: r.partner_name, prebooked: Number(r.prebooked), waiting: Number(r.waiting) }));
+      poNumber: r.po_number, partnerName: r.partner_name, partnerPhone: r.partner_phone ?? null, notes: r.notes ?? null,
+      buyEnabled: !!r.buy_enabled, prebookEnabled: !!r.prebook_enabled, ordered: Number(r.ordered ?? 0),
+      prebooked: Number(r.prebooked), waiting: Number(r.waiting) }));
   });
 
   app.post("/admin/listings", async (req, reply) => {
