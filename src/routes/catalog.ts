@@ -12,7 +12,7 @@ import { scoreMatch, searchLaptops } from "../lib/agent.js";
 import { getSetting, productWarrantyPrice } from "../lib/settings.js";
 import { safeJson } from "../lib/safeJson.js";
 import { facetCounts } from "../lib/shopFacets.js";
-import { normalizePhone, slugify } from "../lib/text.js";
+import { cleanProductName, normalizePhone, seoProductTitle, slugify } from "../lib/text.js";
 import { UPLOAD_DIR } from "./chat.js";
 import { contentMatchesType } from "../lib/fileSniff.js";
 
@@ -48,7 +48,7 @@ export function inspectionOf(r: any): { date: string | null; checks: InspectionC
 
 function productCard(r: any) {
   return {
-    id: r.id, slug: r.slug, name: r.name, brand: r.brand, price: Number(r.sale_price),
+    id: r.id, slug: r.slug, name: cleanProductName(r.name), brand: r.brand, price: Number(r.sale_price),
     specs: { cpu: r.cpu, ram: r.ram, storage: r.storage, screen: r.screen },
     grade: r.grade, batteryHealth: r.battery_health, warrantyDays: r.warranty_days,
     inspection: inspectionOf(r),
@@ -234,9 +234,9 @@ export async function catalogRoutes(app: FastifyInstance) {
     }
     return {
       ...productCard(r), description: r.description, videoUrl: r.video_url, addons,
-      seo: { title: r.seo_title || `${r.name} | TechnoX`, description: r.seo_description },
+      seo: { title: r.seo_title || seoProductTitle(r.name), description: r.seo_description },
       soldOut: Number(r.available) <= 0,
-      contact: { call: "0322-4350505", messageContext: { kind: "product", id: r.id, title: r.name, price: Number(r.sale_price) } },
+      contact: { call: "0328-4350505", messageContext: { kind: "product", id: r.id, title: cleanProductName(r.name), price: Number(r.sale_price) } },
       similar: similar.map(productCard),
     };
   });
@@ -258,7 +258,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     const rows = await searchLaptops("laptop", b.budget ?? undefined, { workload: b.workload || undefined, limit: 20, maxResults: 12 });
     const matches = rows
       .map((r) => ({
-        id: r.id, slug: r.slug, name: r.name, price: Number(r.sale_price),
+        id: r.id, slug: r.slug, name: cleanProductName(r.name), price: Number(r.sale_price),
         specs: { cpu: r.cpu, ram: r.ram, storage: r.storage }, inStock: Number(r.available),
         ...scoreMatch(r, { workload: b.workload ?? null, budget: b.budget ?? null, priorities: b.priorities }),
       }))

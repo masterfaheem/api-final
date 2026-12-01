@@ -19,3 +19,16 @@ export function normalizePhone(raw: string): string | null {
 export function phoneKey(raw: string | null | undefined): string {
   return String(raw ?? "").replace(/\D/g, "").slice(-10);
 }
+
+/* 1 Dec 2026 (Q3): catalog names imported from the old store carry an
+   SEO tail — "Dell Latitude 5400 … – Price in Pakistan 2026". The tail
+   belongs in the page <title>, not on cards, carts, orders or bills.
+   This gives the plain product name; the SEO title adds it back. */
+export function cleanProductName(name: string | null | undefined): string {
+  const s = String(name ?? "").trim();
+  const cut = s.replace(/\s*[–—|-]?\s*(laptop\s+)?price\s+in\s+pakistan(\s+\d{4})?\s*$/i, "").trim();
+  return cut.length >= 4 ? cut : s;
+}
+export function seoProductTitle(name: string | null | undefined): string {
+  return `${cleanProductName(name)} – Price in Pakistan ${new Date().getFullYear()} | TechnoX`;
+}

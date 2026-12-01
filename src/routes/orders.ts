@@ -9,7 +9,7 @@ import { logAudit } from "../lib/audit.js";
 import { badRequest, HttpError, notFound } from "../lib/errors.js";
 import { AVAILABLE_SQL } from "../lib/stock.js";
 import { invalidateCatalogCache } from "./catalog.js";
-import { normalizePhone } from "../lib/text.js";
+import { cleanProductName, normalizePhone } from "../lib/text.js";
 import { accountFromRequest, pointsBalance, type AccountCtx } from "../lib/accounts.js";
 import { addMessage, linkOrderToChat } from "../lib/chat.js";
 import { couponDiscount, couponProblem, type CouponRow } from "../lib/coupons.js";
@@ -186,13 +186,15 @@ export function resolveDeliveryOption(option: "standard" | "same_day" | "pickup"
 }
 
 /* PDF re-audit: delivery ETA on the order + /track. City-derived —
-   Lahore 1–2 days, every other city 2–4 days — except a same-day
+   Lahore within 24 hours, every other city 2–3 days — except a same-day
    order, which arrives today. Exported for tests and for
    /account/orders (account.ts). */
 export function deliveryEtaFor(city: string, deliveryOption?: string | null): string {
   if (deliveryOption === "pickup") return "Pick up from the shop";
   if (deliveryOption === "same_day") return "Today";
-  return city.trim().toLowerCase() === "lahore" ? "1–2 days" : "2–4 days";
+  /* 1 Dec 2026 (Q4): the promise on the website — Lahore within 24
+     hours, every other city 2–3 days */
+  return city.trim().toLowerCase() === "lahore" ? "Within 24 hours" : "2–3 days";
 }
 
 /* PDF re-audit: the 24h reservation. An unpaid order holds its stock
@@ -354,7 +356,7 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
              FROM products p JOIN tx_product_web w ON w.product_id = p.id AND w.published = 1
             WHERE p.id = ? AND p.company_id = ? AND p.status = 'active'`, [it.productId, C()]);
         if (!p) throw notFound("One of the laptops is no longer available");
-        if (Number(p.available) < it.qty) throw new HttpError(409, `Sorry, ${p.name} was just sold. Please pick another one.`, "sold_out");
+        if (Number(p.available) < it.qty) throw new HttpError(409, `Sorry, ${cleanProductName(p.name)} was just sold. Please pick another one.`, "sold_out");
         let price = Number(p.sale_price);
         const sel = it.addons;
         const wantsAddons = !!(sel && (sel.ram || sel.ssd || sel.warrantyMonths));
@@ -364,11 +366,11 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
           const saved = await one(c, `SELECT sell_price FROM tx_reseller_prices WHERE account_id = ? AND product_id = ?`, [reseller.account_id, p.id]);
           const sell = Number(it.sellPrice ?? saved?.sell_price ?? price);
           const max = Math.round(price * (1 + rsSet.maxMarginPercent / 100));
-          if (sell < price || sell > max) throw badRequest(`Price for ${p.name} must be between Rs ${price.toLocaleString("en-PK")} and Rs ${max.toLocaleString("en-PK")}`);
-          lines.push({ productId: p.id, description: p.name, qty: it.qty, price: sell, base: price });
+          if (sell < price || sell > max) throw badRequest(`Price for ${cleanProductName(p.name)} must be between Rs ${price.toLocaleString("en-PK")} and Rs ${max.toLocaleString("en-PK")}`);
+          lines.push({ productId: p.id, description: cleanProductName(p.name), qty: it.qty, price: sell, base: price });
           continue;
         }
-        lines.push({ productId: p.id, description: p.name, qty: it.qty, price });
+        lines.push({ productId: p.id, description: cleanProductName(p.name), qty: it.qty, price });
         if (wantsAddons) {
           /* Add-ons: validate the choices against this laptop's add-on
              row and price them here — the client's numbers never count.
@@ -379,24 +381,24 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
              price (warranty_custom = 1, 25 Nov 2026); the old percent
              columns stay ignored. warranty_enabled gates the offer. */
           const ad = await one(c, `SELECT * FROM tx_product_addons WHERE product_id = ?`, [p.id]);
-          if (!ad) throw badRequest(`Add-ons are not available for ${p.name}`);
+          if (!ad) throw badRequest(`Add-ons are not available for ${cleanProductName(p.name)}`);
           if (sel!.ram || sel!.ssd) {
-            if (!ad.upgrades_enabled) throw badRequest(`Upgrades are not available for ${p.name}`);
+            if (!ad.upgrades_enabled) throw badRequest(`Upgrades are not available for ${cleanProductName(p.name)}`);
             if (sel!.ram) {
               const opt = addonPrices.ram.find((o) => o.size === sel!.ram);
-              if (!opt) throw badRequest(`RAM upgrade ${sel!.ram} is not available for ${p.name}`);
-              lines.push({ productId: null, description: `RAM upgrade to ${opt.size} — ${p.name}`, qty: it.qty, price: Number(opt.price) });
+              if (!opt) throw badRequest(`RAM upgrade ${sel!.ram} is not available for ${cleanProductName(p.name)}`);
+              lines.push({ productId: null, description: `RAM upgrade to ${opt.size} — ${cleanProductName(p.name)}`, qty: it.qty, price: Number(opt.price) });
             }
             if (sel!.ssd) {
               const opt = addonPrices.ssd.find((o) => o.size === sel!.ssd);
-              if (!opt) throw badRequest(`SSD upgrade ${sel!.ssd} is not available for ${p.name}`);
-              lines.push({ productId: null, description: `SSD upgrade to ${opt.size} — ${p.name}`, qty: it.qty, price: Number(opt.price) });
+              if (!opt) throw badRequest(`SSD upgrade ${sel!.ssd} is not available for ${cleanProductName(p.name)}`);
+              lines.push({ productId: null, description: `SSD upgrade to ${opt.size} — ${cleanProductName(p.name)}`, qty: it.qty, price: Number(opt.price) });
             }
           }
           if (sel!.warrantyMonths) {
-            if (!ad.warranty_enabled) throw badRequest(`Extensive Warranty is not available for ${p.name}`);
+            if (!ad.warranty_enabled) throw badRequest(`Extensive Warranty is not available for ${cleanProductName(p.name)}`);
             const wPrice = productWarrantyPrice(sel!.warrantyMonths, addonPrices, ad);
-            lines.push({ productId: null, description: `TechnoX Extensive Warranty — ${sel!.warrantyMonths} months — ${p.name}`, qty: it.qty, price: wPrice });
+            lines.push({ productId: null, description: `TechnoX Extensive Warranty — ${sel!.warrantyMonths} months — ${cleanProductName(p.name)}`, qty: it.qty, price: wPrice });
           }
         }
       } else {
@@ -777,8 +779,8 @@ export async function orderRoutes(app: FastifyInstance) {
          delivery fee); deliveryFee is also exposed on its own so the
          website can show the breakdown. */
       deliveryOption: o.delivery_option ?? "standard", deliveryFee: Number(o.delivery_fee ?? 0),
-      /* PDF re-audit: delivery ETA (Lahore 1–2 days, other cities
-         2–4 days; same-day orders arrive today) + the 24h reservation
+      /* PDF re-audit: delivery ETA (Lahore within 24 hours, other cities
+         2–3 days; same-day orders arrive today) + the 24h reservation
          deadline (null on pre-021 rows). */
       deliveryEta: deliveryEtaFor(o.delivery_city ?? "", o.delivery_option),
       reservationExpiresAt: o.reservation_expires_at ?? null,
