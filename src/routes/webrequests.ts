@@ -233,7 +233,7 @@ const fmtDay = (d: Date) => `${d.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "M
 const last10 = (p: string | null | undefined) => String(p ?? "").replace(/\D/g, "").slice(-10);
 
 export type WarrantyDevice = {
-  invoice: string; order: string | null; model: string; serial: string | null;
+  invoice: string; order: string | null; model: string; serial: string | null; customerName: string | null;
   purchasedOn: string; startsOn: string; endsOn: string; active: boolean; daysLeft: number;
   batteryCoverEndsOn: string; batteryCoverActive: boolean; extendedMonths: number;
 };
@@ -245,7 +245,7 @@ export async function findWarrantyDevices(phone: string | null, ref: string | nu
   if (p10.length !== 10) return [];
   const r = String(ref ?? "").trim().toUpperCase();
   const rows = await q<any[]>(
-    `SELECT i.id, i.invoice_number, i.invoice_date, so.order_number,
+    `SELECT i.id, i.invoice_number, i.invoice_date, so.order_number, c.name AS customer_name,
             (SELECT MAX(h.delivered_at) FROM crm_order_handovers h WHERE h.invoice_id = i.id) AS delivered_at
        FROM invoices i
        JOIN customers c ON c.id = i.customer_id
@@ -256,7 +256,7 @@ export async function findWarrantyDevices(phone: string | null, ref: string | nu
     [C(), p10]).catch(async (e) => {
       if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR" && (e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e;
       return q<any[]>(
-        `SELECT i.id, i.invoice_number, i.invoice_date, NULL AS order_number, NULL AS delivered_at
+        `SELECT i.id, i.invoice_number, i.invoice_date, NULL AS order_number, NULL AS delivered_at, c.name AS customer_name
            FROM invoices i JOIN customers c ON c.id = i.customer_id
           WHERE i.company_id = ? AND i.status <> 'cancelled'
             AND RIGHT(REPLACE(REPLACE(REPLACE(IFNULL(c.phone,''),'-',''),' ',''),'+',''), 10) = ?
@@ -292,6 +292,7 @@ export async function findWarrantyDevices(phone: string | null, ref: string | nu
       const now = Date.now();
       out.push({
         invoice: String(inv.invoice_number), order: inv.order_number ? String(inv.order_number) : null,
+        customerName: inv.customer_name ? String(inv.customer_name) : null,
         model: cleanName(name).slice(0, 150),
         serial: serialCol[String(it.description)] || (it.unit_serials ? String(it.unit_serials) : null),
         purchasedOn: fmtDay(purchased), startsOn: fmtDay(base), endsOn: fmtDay(end),
