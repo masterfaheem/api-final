@@ -19,7 +19,7 @@ import { resolveValuationRules, valueTradeIn, valuationRange, type ConditionGrad
 /* Faheem 18 Nov 2026: screen-on + lid/back are required, the rest optional. */
 export const MIN_TRADEIN_PHOTOS = 2;
 import { UPLOAD_DIR } from "./chat.js";
-import { addMessage, createConversation } from "../lib/chat.js";
+import { addMessage, createConversation, tradeinChatNote } from "../lib/chat.js";
 
 /* ============================================================
    Faheem Round 2, Phase 2: the public payment details, coupons
@@ -670,6 +670,41 @@ export async function phase2Routes(app: FastifyInstance) {
      same validation against /trade-ins/slots, same visit_booked
      status. :code is the numeric trade-in id (the "reference" the
      website thank-you screen shows). */
+  /* 1 Dec 2026 (Faheem): each step of a sell / trade-in request is
+     posted into the request's own chat, in the same plain Roman-Urdu
+     voice as the first acknowledgement. */
+  const rsPk = (n: unknown) => `Rs ${Math.round(Number(n) || 0).toLocaleString("en-PK")}`;
+  const PAYOUT_LABEL: Record<string, string> = { cash: "cash (shop par)", bank: "bank transfer", jazzcash: "JazzCash", easypaisa: "Easypaisa", trade_in_credit: "trade-in credit" };
+  const tradeinStepNote = (t: any, event: string): string | null => {
+    const ref = `SR-${t.id}`;
+    if (event === "range" && t.sent_low != null) return `${ref}: aap ke laptop ki approved price range ${rsPk(t.sent_low)} – ${rsPk(t.sent_high)} hai.${t.sent_note ? ` ${t.sent_note}.` : ""} Ab apni request ke page par shop visit ka din aur waqt book kar lein (15 minute ki inspection).`;
+    if (event === "visit" && t.visit_slot) return `${ref}: aap ka shop visit book ho gaya: ${t.visit_slot}. Saath laayein: laptop + charger, CNIC, aur Windows / iCloud se sign out. Pata: Siddique Trade Center, Gulberg II, Lahore.`;
+    if (event === "final" && t.final_price != null) return `${ref}: inspection mukammal. Final price ${rsPk(t.final_price)} hai. Apni request ke page par payment ka tareeqa chun kar accept kar dein.`;
+    if (event === "accepted") return `${ref}: shukriya, aap ne final price accept kar li${t.accepted_payout ? ` (${PAYOUT_LABEL[t.accepted_payout] ?? t.accepted_payout})` : ""}. Hamari team payment confirm karegi.`;
+    if (event === "declined") return `${ref}: aap ne final price decline ki. Koi sawal ho to yahin likh dein.`;
+    if (event === "paid" && t.payout_method) return t.payout_method === "trade_in_credit"
+      ? `${ref}: ${rsPk(t.payout_amount)} trade-in credit aap ke account mein add ho gaya (Rs 2,000 bonus samet). Ye aap ke naye laptop ki qeemat mein lag jayega.`
+      : `${ref}: ${rsPk(t.payout_amount)} ki payment ${PAYOUT_LABEL[t.payout_method] ?? t.payout_method} se kar di gayi${t.payout_reference ? ` (ref ${t.payout_reference})` : ""}. Techno X ke saath deal ka shukriya!`;
+    if (event === "rejected") return `${ref}: maazrat, ye laptop hamari shara'it par poora nahi utra, is liye hum ise nahi le sakte.${t.eligibility_notes ? ` (${String(t.eligibility_notes).trim().slice(0, 160)})` : ""} Koi sawal ho to yahin likh dein.`;
+    return null;
+  };
+  const postTradeinStep = async (id: number, event: string) => {
+    try {
+      const [t] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ? AND company_id = ?`, [id, C()]);
+      const body = t ? tradeinStepNote(t, event) : null;
+      if (body) await tradeinChatNote(id, body);
+    } catch (e) { console.warn("[trade-ins] step note failed:", (e as Error).message); }
+  };
+  /* the CRM's own trade-in actions (approve range, final price,
+     payout, reject) post the step through this */
+  app.post("/admin/trade-ins/:id/chat-note", async (req) => {
+    await requirePerm(req, "orders.online");
+    const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
+    const b = z.object({ event: z.enum(["range", "final", "paid", "rejected"]) }).parse(req.body);
+    await postTradeinStep(id, b.event);
+    return { ok: true };
+  });
+
   const bookVisit = async (req: any) => {
     const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
     const b = z.object({ day: z.string().trim().max(10), time: z.string().trim().max(5), phone: z.string().max(30).optional() }).parse(req.body);
@@ -694,6 +729,7 @@ export async function phase2Routes(app: FastifyInstance) {
     }
     const slot = `${b.day} ${slotDateLabel(nextSlotDate(b.day, b.time))}, ${fmtSlotTime(b.time)}`;
     await q(`UPDATE tx_tradeins SET visit_slot = ?, visit_booked_at = NOW(), status = 'visit_booked' WHERE id = ?`, [slot, id]);
+    void postTradeinStep(id, "visit");
     const [row] = await q<any[]>(`SELECT * FROM tx_tradeins WHERE id = ?`, [id]);
     return tradeinShape(row);
   };
@@ -750,6 +786,7 @@ export async function phase2Routes(app: FastifyInstance) {
     if (t.status !== "final" || t.final_price == null) throw badRequest("There is no final offer to accept yet — the team sets the final price after the inspection");
     try {
       await q(`UPDATE tx_tradeins SET status = 'offer_accepted', accepted_payout = ?, offer_accepted_at = NOW() WHERE id = ?`, [b.payout, code]);
+      void postTradeinStep(code, "accepted");
     } catch (e) {
       if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw e;
       throw badRequest("Offer columns are not on this database yet — run migration 029");
@@ -768,6 +805,7 @@ export async function phase2Routes(app: FastifyInstance) {
     if (t.status !== "final" || t.final_price == null) throw badRequest("There is no final offer to decline yet — the team sets the final price after the inspection");
     try {
       await q(`UPDATE tx_tradeins SET status = 'offer_declined', offer_declined_at = NOW() WHERE id = ?`, [code]);
+      void postTradeinStep(code, "declined");
     } catch (e) {
       if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw e;
       throw badRequest("Offer columns are not on this database yet — run migration 029");
@@ -1043,9 +1081,13 @@ export async function phase2Routes(app: FastifyInstance) {
     void (async () => {
       try {
         const kind = b.kind ?? (b.upgradeTo ? "trade-in" : "sell");
-        const conv = await createConversation({ channel: "website", visitorId: b.visitorId ?? null, name: b.name !== "Customer" ? b.name : null, phone, topic: kind === "trade-in" ? "sell" : "sell" });
-        try { await q(`UPDATE tx_conversations SET lead_type = ? WHERE id = ?`, [kind, conv.id]); } catch { /* pre-015 */ }
         const ref = `SR-${r.insertId}`;
+        /* 1 Dec 2026: its own thread, titled with the request, never the
+           visitor's order / buy chat */
+        const conv = await createConversation({ channel: "website", visitorId: b.visitorId ?? null, name: b.name !== "Customer" ? b.name : null, phone,
+          topic: "sell", dept: kind === "trade-in" ? "trade-in" : "sell", forceNew: true,
+          context: { kind: "tradein", id: Number(r.insertId), title: `${kind === "trade-in" ? "Trade-in" : "Sell"} request ${ref} · ${[b.company, b.model].filter(Boolean).join(" ")}`.slice(0, 250) } });
+        try { await q(`UPDATE tx_conversations SET lead_type = ? WHERE id = ?`, [kind, conv.id]); } catch { /* pre-015 */ }
         const spec = [b.company, b.series && !b.model.toLowerCase().startsWith(b.series.toLowerCase()) ? b.series : null, b.model, b.processor, b.ram, b.ssd].filter(Boolean).join(" ");
         await addMessage(conv.id, "customer", { body: `${kind === "trade-in" ? "Trade-in" : "Sell"} request ${ref}: ${spec}. Condition ${b.condition ?? b.conditionScore + "/10"}, battery ${b.batteryPercent ?? "?"}%${b.expectedPrice ? `, expected Rs ${Number(b.expectedPrice).toLocaleString("en-PK")}` : ""}.` }, null, { runAgent: false });
         await addMessage(conv.id, "ai", { body: `Shukriya! Aapki ${kind === "trade-in" ? "trade-in" : "sell"} request ${ref} mil gayi hai. Hamari team 2 ghante ke andar (10am–8pm) check karke price range bhejegi. Uske baad aap shop visit ka time book kar sakte hain: 15 minute ki inspection, phir final price aur payment. Kuch aur batana ho to yahin likh dein.` }, null, { runAgent: false });
