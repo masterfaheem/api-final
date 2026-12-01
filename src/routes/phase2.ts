@@ -274,6 +274,10 @@ export async function findTradeinBasis(company: string, model: string, processor
     let bestScore = -1; let best: any[] = [];
     for (const r of rows) {
       const sc = scoreResaleCandidate(input, `${r.model} ${r.config ?? ""}`);
+      /* 1 Dec 2026: -1 means "not this laptop" (other generation /
+         processor tier). It used to tie with the starting -1 and get
+         picked — an 840 G5 was priced from an 840 G8 at Rs 132,000. */
+      if (sc < 0) continue;
       if (sc > bestScore) { bestScore = sc; best = [r]; } else if (sc === bestScore) best.push(r);
     }
     if (best.length) {
