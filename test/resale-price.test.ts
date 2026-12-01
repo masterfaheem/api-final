@@ -20,3 +20,10 @@ describe("resale price matcher (tester #7/#10)", () => {
     expect(scoreResaleCandidate(inp, "HP EliteBook 840 G5 i5")).toBeGreaterThan(0);
   });
 });
+
+describe("trade-in basis never takes a rejected model (1 Dec 2026)", () => {
+  it("840 G5 does not match an 840 G8 row", () => {
+    const i = resaleInput("HP", "EliteBook 840 G5", "Core i5");
+    expect(scoreResaleCandidate(i, "HP EliteBook 840 G8 Core i7-1185G7 · 16GB · 512GB SSD")).toBeLessThan(0);
+  });
+});
