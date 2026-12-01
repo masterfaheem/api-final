@@ -639,6 +639,12 @@ export async function catalogRoutes(app: FastifyInstance) {
     await requirePerm(req, "listings.manage");
     const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
     const b = listingBody.omit({ type: true }).partial().parse(req.body);
+    /* 2 Dec 2026: units can't go below what customers already ordered */
+    if (b.units !== undefined) {
+      const used = await q<any[]>(`SELECT ${PARTNER_ORDERED_SQL("l")} AS n FROM tx_listings l WHERE l.id = ? AND l.company_id = ?`, [id, C()]);
+      const n = Number(used[0]?.n ?? 0);
+      if (b.units < n) throw badRequest(`${n} already ordered — units can't be fewer than that`);
+    }
     const map: Record<string, [string, (v: any) => unknown]> = {
       title: ["title", (v) => v], brand: ["brand", (v) => v], cpu: ["cpu", (v) => v], ram: ["ram", (v) => v],
       storage: ["storage", (v) => v], screen: ["screen", (v) => v], expectedPrice: ["expected_price", (v) => v],
