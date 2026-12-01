@@ -1,6 +1,7 @@
 import { config } from "../config.js";
 import { q } from "../db.js";
 import { AVAILABLE_SQL } from "./stock.js";
+import { cleanProductName } from "./text.js";
 
 /* ============================================================
    TechnoX AI agent (free, rule-based, runs on our server).
@@ -284,7 +285,7 @@ export async function agentReply(conv: AgentConv, text: string, opts: AgentOptio
       const rows = await searchLaptops(text);
       const note = "Delivery: Cash on delivery nahi hai — payment pehle bank transfer se hoti hai, screenshot is chat mein bhej dein. Lahore mein delivery 24 ghante, baaqi shehron mein 2 se 3 din.";
       if (rows.length) {
-        return { body: "Yeh laptops abhi available hain:\n" + rows.map((r) => `- ${r.name}: ${rs(r.sale_price)} (${[r.cpu, r.ram].filter(Boolean).join(", ")})`).join("\n") + `\nKisi ki detail chahiye?\n${note}`, topic: "buying" };
+        return { body: "Yeh laptops abhi available hain:\n" + rows.map((r) => `- ${cleanProductName(r.name)}: ${rs(r.sale_price)} (${[r.cpu, r.ram].filter(Boolean).join(", ")})`).join("\n") + `\nKisi ki detail chahiye?\n${note}`, topic: "buying" };
       }
       return { body: "Is requirement ka laptop abhi stock mein nahi. Main team ko bata deta hoon, woh aap ke budget mein option dhoondh kar batayenge.\n" + note, handoff: "unclear", topic: "buying" };
     }
@@ -306,8 +307,8 @@ export async function agentReply(conv: AgentConv, text: string, opts: AgentOptio
     }
     if (has(t, "price", "qeemat", "kitne", "kitna", "rate", "available", "stock", "mil jaye", "milega")) {
       return Number(p.available) > 0
-        ? { body: `${p.name} available hai: ${rs(p.sale_price)}. ${p.cpu ?? ""} ${p.ram ?? ""} ${p.storage ?? ""}${gradeText(p)}, ${p.warranty_days ?? 100} din warranty. Order karna ho to "Buy now" dabayein ya yahin naam aur address bhej dein.`.replace(/\s+/g, " "), topic: "buying" }
-        : { body: `${p.name} abhi sold out hai. Isi range ke doosre laptops dikhaoon?`, topic: "buying" };
+        ? { body: `${cleanProductName(p.name)} available hai: ${rs(p.sale_price)}. ${p.cpu ?? ""} ${p.ram ?? ""} ${p.storage ?? ""}${gradeText(p)}, ${p.warranty_days ?? 100} din warranty. Order karna ho to "Buy now" dabayein ya yahin naam aur address bhej dein.`.replace(/\s+/g, " "), topic: "buying" }
+        : { body: `${cleanProductName(p.name)} abhi sold out hai. Isi range ke doosre laptops dikhaoon?`, topic: "buying" };
     }
   }
 
@@ -328,7 +329,7 @@ export async function agentReply(conv: AgentConv, text: string, opts: AgentOptio
   if (has(t, ...LAPTOP_SIGNALS)) {
     const rows = await searchLaptops(text);
     if (rows.length) {
-      return { body: "Yeh laptops abhi available hain:\n" + rows.map((r) => `- ${r.name}: ${rs(r.sale_price)} (${[r.cpu, r.ram].filter(Boolean).join(", ")})`).join("\n") + "\nKisi ki detail chahiye?", topic: "buying" };
+      return { body: "Yeh laptops abhi available hain:\n" + rows.map((r) => `- ${cleanProductName(r.name)}: ${rs(r.sale_price)} (${[r.cpu, r.ram].filter(Boolean).join(", ")})`).join("\n") + "\nKisi ki detail chahiye?", topic: "buying" };
     }
     return { body: "Is requirement ka laptop abhi stock mein nahi. Main team ko bata deta hoon, woh aap ke budget mein option dhoondh kar batayenge.", handoff: "unclear", topic: "buying" };
   }
@@ -374,7 +375,7 @@ export async function advisorReply(_conv: AgentConv, advisor: AdvisorInput): Pro
   const rows = await searchLaptops("laptop", budget ?? undefined, { workload: work || undefined });
   if (rows.length) {
     const head = budget ? `${work ? `${work} ke liye, ` : ""}${rs(budget)} tak mein yeh laptops available hain:` : `${work ? `${work} ke liye yeh laptops available hain:` : "Yeh laptops abhi available hain:"}`;
-    return { body: head + "\n" + rows.map((r) => `- ${r.name}: ${rs(r.sale_price)} (${[r.cpu, r.ram].filter(Boolean).join(", ")})`).join("\n") + "\nKisi ki detail chahiye?", topic: "buying" };
+    return { body: head + "\n" + rows.map((r) => `- ${cleanProductName(r.name)}: ${rs(r.sale_price)} (${[r.cpu, r.ram].filter(Boolean).join(", ")})`).join("\n") + "\nKisi ki detail chahiye?", topic: "buying" };
   }
   return { body: budget ? `Is budget (${rs(budget)} tak) mein laptop abhi stock mein nahi. Main team ko bata deta hoon, woh aap ke budget mein option dhoondh kar batayenge.` : "Is requirement ka laptop abhi stock mein nahi. Main team ko bata deta hoon, woh aap ke budget mein option dhoondh kar batayenge.", handoff: "unclear", topic: "buying" };
 }
@@ -463,7 +464,7 @@ export async function takebackReply(conv: AgentConv, text: string | null, mediaT
   const p = conv.context_kind === "product" && conv.context_id ? await productInfo(conv.context_id) : null;
   if (p) {
     return {
-      body: `${p.name} — ${rs(p.sale_price)}${Number(p.available) > 0 ? " (available hai)" : " (abhi sold out hai)"}. ${p.cpu ?? ""} ${p.ram ?? ""} ${p.storage ?? ""}${gradeText(p)}, ${p.warranty_days ?? 100} din warranty. Is ke baare mein kya poochna hai — battery, price, ya order karna hai?`.replace(/\s+/g, " "),
+      body: `${cleanProductName(p.name)} — ${rs(p.sale_price)}${Number(p.available) > 0 ? " (available hai)" : " (abhi sold out hai)"}. ${p.cpu ?? ""} ${p.ram ?? ""} ${p.storage ?? ""}${gradeText(p)}, ${p.warranty_days ?? 100} din warranty. Is ke baare mein kya poochna hai — battery, price, ya order karna hai?`.replace(/\s+/g, " "),
       topic: "buying",
     };
   }
@@ -471,7 +472,7 @@ export async function takebackReply(conv: AgentConv, text: string | null, mediaT
   if (has(lt, ...LAPTOP_WORDS)) {
     const rows = await searchLaptops(t);
     if (rows.length) {
-      return { body: "Yeh laptops abhi available hain:\n" + rows.map((row) => `- ${row.name}: ${rs(row.sale_price)} (${[row.cpu, row.ram].filter(Boolean).join(", ")})`).join("\n") + "\nKisi ki detail chahiye?", topic: "buying" };
+      return { body: "Yeh laptops abhi available hain:\n" + rows.map((row) => `- ${cleanProductName(row.name)}: ${rs(row.sale_price)} (${[row.cpu, row.ram].filter(Boolean).join(", ")})`).join("\n") + "\nKisi ki detail chahiye?", topic: "buying" };
     }
     return { body: "Is requirement ka laptop abhi stock mein nahi hai. Budget batayein (jaise 50k, 80k) ya brand batayein, main available laptops mein se qareebi option nikal kar batata hoon.", topic: "buying" };
   }
