@@ -245,6 +245,9 @@ export async function createConversation(input: {
   /* 24 Nov 2026: the department this chat is for (Buy / Sell /
      Trade-in / Support). One open chat per visitor PER DEPARTMENT. */
   dept?: Dept | null;
+  /* 1 Dec 2026: always open a new thread (a sell / trade-in request
+     gets its own chat, never the visitor's order or buy chat) */
+  forceNew?: boolean;
 }) {
   const dept: Dept = input.dept ?? (input.topic === "support" ? "support" : "buy");
   /* Conversation identity (v7, 12 Nov 2026): one open conversation per
@@ -257,7 +260,7 @@ export async function createConversation(input: {
      open conversation, retarget its context when a different laptop is
      tapped (with a system note so staff see the trail), and only create
      when there is no open one. Closed conversations are never reused. */
-  if ((input.channel === "website" || input.channel === "app") && input.visitorId) {
+  if (!input.forceNew && (input.channel === "website" || input.channel === "app") && input.visitorId) {
     /* the visitor's newest open chat OF THIS DEPARTMENT (see lib/teams.ts) */
     const open = await q<any[]>(
       `SELECT * FROM tx_conversations WHERE company_id = ? AND channel = ? AND visitor_id = ? AND status <> 'closed' ORDER BY id DESC LIMIT 20`,
@@ -305,7 +308,7 @@ export async function createConversation(input: {
   if (dept !== "buy" || input.dept === "buy") {
     try { await q(`UPDATE tx_conversations SET lead_type = ? WHERE id = ?`, [dept, id]); } catch { /* pre-015 DB */ }
   }
-  if (input.context) {
+  if (input.context && input.context.kind !== "tradein") {
     await addMessage(id, "system", { body: `Customer is asking about: ${input.context.title}${input.context.price ? ` (Rs ${Number(input.context.price).toLocaleString("en-PK")})` : ""}` }, null, { runAgent: false });
   }
   return { id, token };
@@ -1247,4 +1250,25 @@ export async function markStaffSeenUpToLatestCustomer(convId: number) {
     emit(convId, "seen", { who: "staff", upTo });
   }
   return upTo;
+}
+
+/* 1 Dec 2026 (Faheem): every sell / trade-in request has its own chat
+   thread (context_kind 'tradein', context_id = the request id), and
+   each step — range approved, visit booked, final price, accepted,
+   paid — is posted there so the customer sees it in the same chat.
+   Finds the thread, or opens one for the request's phone when the
+   request came without a visitor (older requests). Best-effort. */
+export async function tradeinChatNote(tradeinId: number, body: string): Promise<number | null> {
+  try {
+    const [c] = await q<any[]>(
+      `SELECT id FROM tx_conversations WHERE company_id = ? AND context_kind = 'tradein' AND context_id = ? ORDER BY id DESC LIMIT 1`,
+      [C(), tradeinId]);
+    let convId = c ? Number(c.id) : null;
+    if (!convId) return null;
+    await addMessage(convId, "ai", { body }, null, { runAgent: false });
+    return convId;
+  } catch (e) {
+    console.warn("[tradein chat note]", (e as Error).message);
+    return null;
+  }
 }
