@@ -378,3 +378,14 @@ describe("cleanProductName (Q3)", async () => {
     expect(seoProductTitle("Lenovo ThinkPad T480")).toMatch(/^Lenovo ThinkPad T480 – Price in Pakistan \d{4} \| TechnoX$/);
   });
 });
+
+describe("current year in SEO (1 Dec 2026)", async () => {
+  const { withCurrentYear, seoProductTitle, currentYearPK } = await import("../src/lib/text.js");
+  it("moves the Pakistan year to the running year, Pakistan time", () => {
+    const ny = new Date("2026-12-31T19:30:00Z"); // 00:30 on 1 Jan 2027 in Lahore
+    expect(currentYearPK(ny)).toBe(2027);
+    expect(withCurrentYear("Dell 5400 – Price in Pakistan 2026 | TechnoX", ny)).toBe("Dell 5400 – Price in Pakistan 2027 | TechnoX");
+    expect(withCurrentYear("Model year 2019, best in Pakistan", ny)).toBe("Model year 2019, best in Pakistan");
+    expect(seoProductTitle("HP 840 G5", ny)).toBe("HP 840 G5 – Price in Pakistan 2027 | TechnoX");
+  });
+});
