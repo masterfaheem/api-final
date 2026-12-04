@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import { upgradeOptions } from "../lib/upgradeOptions.js";
 import type { PoolConnection } from "mysql2/promise";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -383,14 +384,15 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
           const ad = await one(c, `SELECT * FROM tx_product_addons WHERE product_id = ?`, [p.id]);
           if (!ad) throw badRequest(`Add-ons are not available for ${cleanProductName(p.name)}`);
           if (sel!.ram || sel!.ssd) {
-            if (!ad.upgrades_enabled) throw badRequest(`Upgrades are not available for ${cleanProductName(p.name)}`);
+            const allowed = upgradeOptions(ad, addonPrices);
+            if (!allowed) throw badRequest(`Upgrades are not available for ${cleanProductName(p.name)}`);
             if (sel!.ram) {
-              const opt = addonPrices.ram.find((o) => o.size === sel!.ram);
+              const opt = allowed.ram.find((o) => o.size === sel!.ram);
               if (!opt) throw badRequest(`RAM upgrade ${sel!.ram} is not available for ${cleanProductName(p.name)}`);
               lines.push({ productId: null, description: `RAM upgrade to ${opt.size} — ${cleanProductName(p.name)}`, qty: it.qty, price: Number(opt.price) });
             }
             if (sel!.ssd) {
-              const opt = addonPrices.ssd.find((o) => o.size === sel!.ssd);
+              const opt = allowed.ssd.find((o) => o.size === sel!.ssd);
               if (!opt) throw badRequest(`SSD upgrade ${sel!.ssd} is not available for ${cleanProductName(p.name)}`);
               lines.push({ productId: null, description: `SSD upgrade to ${opt.size} — ${cleanProductName(p.name)}`, qty: it.qty, price: Number(opt.price) });
             }

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { upgradeOptions } from "../lib/upgradeOptions.js";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -44,6 +45,14 @@ export function inspectionOf(r: any): { date: string | null; checks: InspectionC
     : null;
   if (!date && (!checks || !Object.keys(checks).length)) return null;
   return { date, checks: checks && Object.keys(checks).length ? checks : null };
+}
+
+const FEATURE_KEYS = ["touch", "convertible", "backlit", "fhd", "ips", "fingerprint", "face_unlock", "type_c_charging", "thunderbolt", "numpad", "stylus", "sim", "hdmi", "lan"];
+function cleanFeatureList(v: unknown): string[] {
+  let arr: unknown = v;
+  try { arr = JSON.parse(String(v)); } catch { arr = []; }
+  const set = new Set(Array.isArray(arr) ? arr.map(String) : []);
+  return FEATURE_KEYS.filter((k) => set.has(k));
 }
 
 function productCard(r: any) {
@@ -235,14 +244,21 @@ export async function catalogRoutes(app: FastifyInstance) {
     if (ad) {
       const prices = await getSetting("addons");
       addons = {
-        upgrades: ad.upgrades_enabled ? { ram: prices.ram, ssd: prices.ssd } : null,
+        upgrades: upgradeOptions(ad, prices),
         warranty: ad.warranty_enabled
           ? { sixMonths: productWarrantyPrice(6, prices, ad), twelveMonths: productWarrantyPrice(12, prices, ad) }
           : null,
       };
     }
+    /* 4 Dec 2026: the model's features from the CRM's Laptop setup
+       (touch, backlit, Full HD…) — [] when not set or no such table */
+    let features: string[] = [];
+    try {
+      const [sp] = await q<any[]>(`SELECT features, touch FROM crm_product_specs WHERE product_id = ?`, [r.id]);
+      if (sp) features = sp.features != null ? cleanFeatureList(sp.features) : Number(sp.touch) === 1 ? ["touch"] : [];
+    } catch { features = []; }
     return {
-      ...productCard(r), description: r.description, videoUrl: r.video_url, addons,
+      ...productCard(r), description: r.description, videoUrl: r.video_url, addons, features,
       seo: { title: withCurrentYear(r.seo_title) || seoProductTitle(r.name), description: withCurrentYear(r.seo_description) },
       soldOut: Number(r.available) <= 0,
       contact: { call: "0328-4350505", messageContext: { kind: "product", id: r.id, title: cleanProductName(r.name), price: Number(r.sale_price) } },
