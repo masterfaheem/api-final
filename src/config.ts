@@ -36,7 +36,7 @@ const schema = z.object({
   META_PAGE_TOKEN: z.string().optional(),
   WA_PHONE_NUMBER_ID: z.string().optional(),
   WA_ACCESS_TOKEN: z.string().optional(),
-  WA_OTP_TEMPLATE: z.string().optional(),
+  WA_OTP_TEMPLATE: z.string().default("technox_otp"),
   GRAPH_VERSION: z.string().default("v21.0"),
   /* public address of this API, used for media links sent to WhatsApp */
   PUBLIC_BASE_URL: z.string().default("http://localhost:4000"),
