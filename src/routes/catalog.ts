@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { baseParts, upgradeOptions } from "../lib/upgradeOptions.js";
+import { upgradeOptions } from "../lib/upgradeOptions.js";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -244,7 +244,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     if (ad) {
       const prices = await getSetting("addons");
       addons = {
-        upgrades: upgradeOptions(ad, prices, await baseParts((sql, params) => q<any[]>(sql, params), Number(r.id))),
+        upgrades: upgradeOptions(ad, prices),
         warranty: ad.warranty_enabled
           ? { sixMonths: productWarrantyPrice(6, prices, ad), twelveMonths: productWarrantyPrice(12, prices, ad) }
           : null,
