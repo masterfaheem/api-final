@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { upgradeOptions } from "../lib/upgradeOptions.js";
+import { baseParts, upgradeOptions } from "../lib/upgradeOptions.js";
 import type { PoolConnection } from "mysql2/promise";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -384,7 +384,7 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
           const ad = await one(c, `SELECT * FROM tx_product_addons WHERE product_id = ?`, [p.id]);
           if (!ad) throw badRequest(`Add-ons are not available for ${cleanProductName(p.name)}`);
           if (sel!.ram || sel!.ssd) {
-            const allowed = upgradeOptions(ad, addonPrices);
+            const allowed = upgradeOptions(ad, addonPrices, await baseParts(async (sql, params) => { const [rr] = await c.query(sql, params); return rr as any[]; }, Number(p.id)));
             if (!allowed) throw badRequest(`Upgrades are not available for ${cleanProductName(p.name)}`);
             if (sel!.ram) {
               const opt = allowed.ram.find((o) => o.size === sel!.ram);
