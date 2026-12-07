@@ -14,12 +14,26 @@ import { issueOpenToken, issuePendingToken, maskVisitorId, verifyOpenToken, veri
 import { getStaffPresence, getStaffPresenceLive } from "../lib/presence.js";
 import { badRequest, HttpError, notFound } from "../lib/errors.js";
 import { normalizePhone } from "../lib/text.js";
+import { accountFromRequest } from "../lib/accounts.js";
 import { checkRateLimit, countWindowedEvent } from "../lib/rateLimitStore.js";
 import { leadReservationExpiresAt, reservationShape } from "../lib/reservations.js";
 import { parseRangeHeader } from "../lib/range.js";
 import { AVAILABLE_SQL } from "../lib/stock.js";
 import { contentMatchesType, DOC, DOCX, resolveUploadMime, resolveUploadMimeFromContent, XLS, XLSX } from "../lib/fileSniff.js";
 import { buildInvoicePdf } from "../lib/invoicePdf.js";
+
+/* 7 Dec 2026 (Faheem): a customer's chats belong to their NUMBER, not
+   only to the device. Signed in on the app / website with the number
+   the shop put on their bill, they see every chat on that number (any
+   device, and one the shop opened for them), and chats this device
+   started before signing in get the number too. */
+const P10 = (col: string) => `RIGHT(REPLACE(REPLACE(REPLACE(IFNULL(${col}, ''), '-', ''), ' ', ''), '+', ''), 10)`;
+const digits10 = (v: unknown) => String(v ?? "").replace(/\D/g, "").slice(-10);
+async function signedInPhone(req: FastifyRequest): Promise<{ phone: string; p10: string } | null> {
+  const acc = await accountFromRequest(req).catch(() => null);
+  const p10 = digits10(acc?.phone);
+  return acc && p10.length === 10 ? { phone: String(acc.phone), p10 } : null;
+}
 
 const C = () => config.COMPANY_ID;
 export const UPLOAD_DIR = process.env.UPLOAD_DIR ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../data/uploads");
@@ -321,8 +335,13 @@ export async function chatRoutes(app: FastifyInstance) {
       dept: z.enum(DEPTS).optional(),
     }).parse(req.body);
     const dept: Dept = b.dept ?? (b.support ? "support" : "buy");
-    const phone = b.phone ? normalizePhone(b.phone) : null;
+    let phone = b.phone ? normalizePhone(b.phone) : null;
     if (b.phone && !phone) throw badRequest("Please enter a valid mobile number");
+    /* signed in: the chat belongs to their number */
+    if (!phone) {
+      const me = await signedInPhone(req);
+      if (me) phone = normalizePhone(me.phone) || null;
+    }
     /* Fail-open like the plugin's skipOnError: a DB error must never
        500 public chat — only a real 429 (over the cap) is thrown. */
     try {
@@ -417,6 +436,17 @@ export async function chatRoutes(app: FastifyInstance) {
      in full (see maskVisitorId). Rate-limited 60/min like other reads. */
   app.get("/chat/conversations", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
     const { visitorId } = z.object({ visitorId: z.string().trim().min(1).max(40).regex(/^[A-Za-z0-9_-]+$/) }).parse(req.query);
+    const me = await signedInPhone(req);
+    if (me) {
+      /* this device's earlier chats now carry the number … */
+      await q(`UPDATE tx_conversations SET phone = ? WHERE company_id = ? AND visitor_id = ? AND (phone IS NULL OR phone = '') AND channel IN ('app', 'website') AND status <> 'closed'`,
+        [me.phone, C(), visitorId]).catch(() => undefined);
+      /* … and a chat the shop opened for this number (no device yet) joins this device */
+      await q(`UPDATE tx_conversations SET visitor_id = ? WHERE company_id = ? AND (visitor_id IS NULL OR visitor_id = '') AND channel IN ('app', 'website') AND ${P10("phone")} = ?`,
+        [visitorId, C(), me.p10]).catch(() => undefined);
+    }
+    const who = me ? `(c.visitor_id = ? OR (c.channel IN ('app', 'website') AND c.status <> 'closed' AND ${P10("c.phone")} = ?))` : "c.visitor_id = ?";
+    const whoArgs = me ? [visitorId, me.p10] : [visitorId];
     /* Defensive fallback (v5, 12 Nov 2026): the primary query reads the
        008 columns (staff_seen_id / customer_seen_id). If they do not exist
        yet — migration not applied — MySQL throws ER_BAD_FIELD_ERROR and
@@ -431,8 +461,8 @@ export async function chatRoutes(app: FastifyInstance) {
                 c.advisor_workload, c.advisor_budget,
                 (SELECT m.sender FROM tx_messages m WHERE m.conversation_id = c.id AND m.sender <> 'system' ORDER BY m.id DESC LIMIT 1) AS last_sender,
                 (SELECT COUNT(*) FROM tx_messages m WHERE m.conversation_id = c.id AND m.sender IN ('ai', 'staff') AND m.id > COALESCE(c.customer_seen_id, 0)) AS unread
-           FROM tx_conversations c WHERE c.company_id = ? AND c.visitor_id = ? ORDER BY c.last_message_at DESC LIMIT 50`,
-        [C(), visitorId]);
+           FROM tx_conversations c WHERE c.company_id = ? AND ${who} ORDER BY c.last_message_at DESC LIMIT 50`,
+        [C(), ...whoArgs]);
     } catch (err) {
       if ((err as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw err;
       console.warn("[chat] list: 008 columns missing, using migration-free fallback query");
@@ -440,8 +470,8 @@ export async function chatRoutes(app: FastifyInstance) {
         `SELECT c.id, c.channel, c.context_title, c.last_message, c.last_message_at, c.status, c.handled_by, c.topic, c.context_kind,
                 (SELECT m.sender FROM tx_messages m WHERE m.conversation_id = c.id AND m.sender <> 'system' ORDER BY m.id DESC LIMIT 1) AS last_sender,
                 (SELECT COUNT(*) FROM tx_messages m WHERE m.conversation_id = c.id AND m.sender IN ('ai', 'staff')) AS unread
-           FROM tx_conversations c WHERE c.company_id = ? AND c.visitor_id = ? ORDER BY c.last_message_at DESC LIMIT 50`,
-        [C(), visitorId]);
+           FROM tx_conversations c WHERE c.company_id = ? AND ${who} ORDER BY c.last_message_at DESC LIMIT 50`,
+        [C(), ...whoArgs]);
     }
     return {
       conversations: rows.map((c) => ({
@@ -473,7 +503,15 @@ export async function chatRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
     const b = z.object({ visitorId: z.string().trim().min(1).max(40).regex(/^[A-Za-z0-9_-]+$/), openToken: z.string().min(1).max(500) }).parse(req.body);
     if (!verifyOpenToken(b.openToken, id, b.visitorId)) throw new HttpError(404, "Chat not found", "not_found");
-    const [conv] = await q<any[]>(`SELECT customer_token FROM tx_conversations WHERE id = ? AND company_id = ? AND visitor_id = ?`, [id, C(), b.visitorId]);
+    let [conv] = await q<any[]>(`SELECT customer_token FROM tx_conversations WHERE id = ? AND company_id = ? AND visitor_id = ?`, [id, C(), b.visitorId]);
+    if (!conv) {
+      /* 7 Dec 2026: a chat on the signed-in customer's own number (another device / opened by the shop) */
+      const me = await signedInPhone(req);
+      if (me) {
+        const [row] = await q<any[]>(`SELECT customer_token, phone FROM tx_conversations WHERE id = ? AND company_id = ? AND status <> 'closed'`, [id, C()]);
+        if (row && digits10(row.phone) === me.p10) conv = row;
+      }
+    }
     const token = conv?.customer_token;
     if (typeof token !== "string" || token.length !== 32) throw new HttpError(404, "Chat not found", "not_found");
     return { token };
@@ -842,6 +880,26 @@ export async function chatRoutes(app: FastifyInstance) {
      latest invoice matched by phone), stores it like any chat document
      and posts it into the thread as a staff message. Never invents an
      invoice: no bill yet → a clear 404 asking staff to bill in POS. */
+  /* 7 Dec 2026 (Faheem): the shop opens (or finds) the customer's own app
+     chat on their number — e.g. to send a POS bill to a customer who never
+     chatted. When they sign in on the app / website with that number the
+     chat is theirs (see GET /chat/conversations). */
+  app.post("/admin/inbox/start", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
+    await requirePerm(req, "inbox.reply");
+    const b = z.object({ phone: z.string().max(30), name: z.string().trim().max(120).optional() }).parse(req.body ?? {});
+    const phone = normalizePhone(b.phone);
+    const p10 = digits10(phone);
+    if (!phone || p10.length !== 10) throw badRequest("Please enter a valid mobile number");
+    const [found] = await q<any[]>(
+      `SELECT id FROM tx_conversations WHERE company_id = ? AND channel IN ('app', 'website') AND status <> 'closed' AND ${P10("phone")} = ?
+        ORDER BY (channel = 'app') DESC, last_message_at DESC LIMIT 1`,
+      [C(), p10]);
+    if (found) return { conversationId: Number(found.id), created: false };
+    const out = await createConversation({ channel: "app", visitorId: null, name: b.name ?? null, phone, dept: "support", forceNew: true });
+    reply.status(201);
+    return { conversationId: out.id, created: true };
+  });
+
   app.post("/admin/inbox/:id/send-invoice", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
     const a = await requirePerm(req, "inbox.reply");
     const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
