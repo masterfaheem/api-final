@@ -333,7 +333,7 @@ export async function resellerRoutes(app: FastifyInstance) {
         tierSilverAt: z.number().int().min(0), tierGoldAt: z.number().int().min(0) }).partial(),
       gpt: z.object({ ownerNumbers: z.array(z.string().regex(/^03\d{9}$/)).max(10) }).partial(),
       payment: z.object({ bankName: z.string().trim().min(1).max(80), accountTitle: z.string().trim().min(1).max(120), accountNumber: z.string().trim().min(1).max(40), iban: z.string().trim().min(1).max(40) }).partial(),
-      addons: z.object({ ram: priceList, ssd: priceList, warranty6m: z.number().int().min(0).max(1000000), warranty12m: z.number().int().min(0).max(1000000) }).partial(),
+      addons: z.object({ ram: priceList, ssd: priceList, warranty6m: z.number().int().min(0).max(1000000), warranty12m: z.number().int().min(0).max(1000000), warrantyMode: z.enum(["percent", "flat"]), warranty6mPct: z.number().min(0).max(100), warranty12mPct: z.number().min(0).max(100) }).partial(),
       tradein: z.object({ bestPercent: z.number().min(0).max(50), worstPercent: z.number().min(0).max(60), weakBatteryBelow: z.number().int().min(50).max(100),
         reviewSlaHours: z.number().min(0.5).max(72), reviewHoursStart: z.string().regex(/^\d{2}:\d{2}$/), reviewHoursEnd: z.string().regex(/^\d{2}:\d{2}$/) }).partial(),
       /* PDF re-audit: admin-managed warranty rules (CRM Warranty Rules

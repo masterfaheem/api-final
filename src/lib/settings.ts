@@ -42,6 +42,13 @@ export const DEFAULTS = {
        addons); per-product warranty_enabled on/off still gates the offer. */
     warranty6m: 2999,
     warranty12m: 5999,
+    /* 9 Dec 2026 (Faheem): by default the warranty is a PERCENT of the
+       laptop's sale price — 6 months 5%, 12 months 10% — so a costlier
+       laptop pays more for longer cover. "flat" = the two prices above.
+       Team-editable in the CRM (Products > Pricing & Offers). */
+    warrantyMode: "percent" as "percent" | "flat",
+    warranty6mPct: 5,
+    warranty12mPct: 10,
   },
   /* Trade-in estimate: % deducted from the backend purchase price.
      A perfect laptop loses bestPercent; an 8/10 with a weak battery
@@ -118,7 +125,12 @@ export type Settings = typeof DEFAULTS;
 /* Brief round 1 (B15): the flat Extensive Warranty prices (see DEFAULTS
    above). A stored settings row that predates these keys still merges
    with the defaults in getSetting(), so the flat prices always apply. */
-export function warrantyPrice(months: 6 | 12, addons: Settings["addons"]): number {
+export function warrantyPrice(months: 6 | 12, addons: Settings["addons"], laptopPrice?: number | null): number {
+  const base = Number(laptopPrice);
+  if ((addons.warrantyMode ?? "percent") !== "flat" && Number.isFinite(base) && base > 0) {
+    const pct = Number(months === 6 ? addons.warranty6mPct ?? 5 : addons.warranty12mPct ?? 10);
+    if (Number.isFinite(pct) && pct >= 0) return Math.round((base * pct) / 100 / 10) * 10; /* to the nearest Rs 10 */
+  }
   return months === 6 ? Number(addons.warranty6m ?? 2999) : Number(addons.warranty12m ?? 5999);
 }
 
@@ -127,12 +139,12 @@ export function warrantyPrice(months: 6 | 12, addons: Settings["addons"]): numbe
    says so (tx_product_addons.warranty_custom = 1, a column the CRM adds);
    a blank price, an older row or a database without the column keeps
    the shop's flat price above — so nothing changes until the team sets it. */
-export function productWarrantyPrice(months: 6 | 12, addons: Settings["addons"], row: Record<string, unknown> | null | undefined): number {
+export function productWarrantyPrice(months: 6 | 12, addons: Settings["addons"], row: Record<string, unknown> | null | undefined, laptopPrice?: number | null): number {
   if (row && Number(row.warranty_custom) === 1) {
     const own = months === 6 ? row.warranty_6m_price : row.warranty_12m_price;
     if (own != null && Number.isFinite(Number(own)) && Number(own) >= 0) return Number(own);
   }
-  return warrantyPrice(months, addons);
+  return warrantyPrice(months, addons, laptopPrice);
 }
 
 export async function getSetting<K extends keyof Settings>(key: K): Promise<Settings[K]> {
