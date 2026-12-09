@@ -181,6 +181,7 @@ export async function accountRoutes(app: FastifyInstance) {
     const a = await requireAccount(req);
     const rows = await q<any[]>(
       `SELECT o.tracking_code, o.city, so.order_number, h.delivered_at,
+              (SELECT MIN(i.invoice_date) FROM invoices i WHERE i.sales_order_id = o.sales_order_id AND i.status <> 'cancelled') AS billed_at,
               (SELECT GROUP_CONCAT(description SEPARATOR ', ') FROM sales_order_items WHERE sales_order_id = o.sales_order_id) AS items
          FROM tx_online_orders o JOIN sales_orders so ON so.id = o.sales_order_id JOIN crm_order_handovers h ON h.id = o.handover_id
         WHERE o.company_id = ? AND (o.account_id = ? OR o.phone = ?) AND o.reseller_id IS NULL
@@ -225,7 +226,16 @@ export async function accountRoutes(app: FastifyInstance) {
     }
     return [...rows, ...fromClaims, ...fromPos].map((r) => {
       const deliveredAt = r.delivered_at ? new Date(r.delivered_at) : null;
-      const warrantyExpiresAt = deliveredAt ? new Date(deliveredAt.getTime() + WARRANTY_DAYS * 86400000) : null;
+      /* Faheem, 9 Dec 2026: from the BILL date; extended warranty (6 / 12
+         months) is the whole cover from that date, the 100 days inside it */
+      const startAt = r.billed_at ? new Date(r.billed_at) : deliveredAt;
+      let warrantyExpiresAt = startAt ? new Date(startAt.getTime() + WARRANTY_DAYS * 86400000) : null;
+      const ext = /warrant[^0-9]*(\d+)\s*month/i.exec(String(r.items ?? ""));
+      if (startAt && warrantyExpiresAt && ext) {
+        const extEnd = new Date(startAt.getTime());
+        extEnd.setUTCMonth(extEnd.getUTCMonth() + Number(ext[1]));
+        if (extEnd > warrantyExpiresAt) warrantyExpiresAt = extEnd;
+      }
       const warrantyDaysLeft = warrantyExpiresAt ? Math.max(0, Math.ceil((warrantyExpiresAt.getTime() - now) / 86400000)) : null;
       return {
         orderNumber: r.order_number, trackingCode: r.tracking_code, description: r.items ?? null,
