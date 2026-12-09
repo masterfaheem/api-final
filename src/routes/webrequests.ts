@@ -277,7 +277,9 @@ export async function findWarrantyDevices(phone: string | null, ref: string | nu
       serialCol = Object.fromEntries(sr.map((x) => [String(x.description), String(x.serial)]));
     } catch { /* column not added yet */ }
     const extended = items.reduce((m, it) => {
-      const hit = /extended\s+warranty[^0-9]*(\d+)\s*month/i.exec(String(it.description ?? ""));
+      /* 9 Dec 2026: POS writes the line as "Warranty 6 months · <serial>"
+         (product "Extended warranty — 6 months"), so match either wording */
+      const hit = /warrant[^0-9]*(\d+)\s*month/i.exec(String(it.description ?? "")) || /warrant[^0-9]*(\d+)\s*month/i.exec(String(it.product_name ?? ""));
       return hit ? Math.max(m, Number(hit[1])) : m;
     }, 0);
     for (const it of items) {
