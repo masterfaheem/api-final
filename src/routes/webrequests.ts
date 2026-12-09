@@ -286,10 +286,17 @@ export async function findWarrantyDevices(phone: string | null, ref: string | nu
       const name = String(it.product_name ?? it.description ?? "");
       if (!it.product_id || /warranty|upgrade|ram|ssd|charger|bag|mouse/i.test(String(it.description ?? "")) && !/latitude|elitebook|thinkpad|probook|precision|zbook|laptop|notebook|macbook|xps|vostro|inspiron|ideapad|yoga|surface/i.test(name)) continue;
       const purchased = new Date(inv.invoice_date);
-      const start = inv.delivered_at ? new Date(inv.delivered_at) : purchased;
+      /* Faheem, 9 Dec 2026: warranty runs from the BILL date (delivery can
+         move), and extended warranty is the WHOLE cover — 6 / 12 months
+         from the bill, the standard days inside it, not added on top */
+      const start = purchased;
       const base = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
       const end = new Date(base.getTime() + Number(it.wdays || 100) * DAY_MS);
-      if (extended) end.setUTCMonth(end.getUTCMonth() + extended);
+      if (extended) {
+        const extEnd = new Date(base.getTime());
+        extEnd.setUTCMonth(extEnd.getUTCMonth() + extended);
+        if (extEnd > end) end.setTime(extEnd.getTime());
+      }
       const battEnd = new Date(base.getTime() + BATTERY_COVER_DAYS * DAY_MS);
       const now = Date.now();
       out.push({
