@@ -246,7 +246,7 @@ export async function catalogRoutes(app: FastifyInstance) {
       addons = {
         upgrades: upgradeOptions(ad, prices),
         warranty: ad.warranty_enabled
-          ? { sixMonths: productWarrantyPrice(6, prices, ad), twelveMonths: productWarrantyPrice(12, prices, ad) }
+          ? { sixMonths: productWarrantyPrice(6, prices, ad, Number(r.sale_price)), twelveMonths: productWarrantyPrice(12, prices, ad, Number(r.sale_price)) }
           : null,
       };
     }

@@ -399,7 +399,7 @@ export async function placeOrder(input: z.infer<typeof orderBody>, account: Acco
           }
           if (sel!.warrantyMonths) {
             if (!ad.warranty_enabled) throw badRequest(`Extensive Warranty is not available for ${cleanProductName(p.name)}`);
-            const wPrice = productWarrantyPrice(sel!.warrantyMonths, addonPrices, ad);
+            const wPrice = productWarrantyPrice(sel!.warrantyMonths, addonPrices, ad, Number(p.sale_price));
             lines.push({ productId: null, description: `TechnoX Extensive Warranty — ${sel!.warrantyMonths} months — ${cleanProductName(p.name)}`, qty: it.qty, price: wPrice });
           }
         }
