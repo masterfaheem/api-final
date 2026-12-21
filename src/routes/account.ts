@@ -1,3 +1,4 @@
+import { courierTrackUrl } from "../lib/courier.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -167,7 +168,7 @@ export async function accountRoutes(app: FastifyInstance) {
       status,
         /* QA 21 Nov 2026 (BUG-14): an unpaid order is not "confirmed" yet */
         statusText: status === "pending" && r.payment_status !== "confirmed" && r.payment_status != null ? "Awaiting payment confirmation" : (STATUS[status] ?? status),
-        stage: st.stage, stageText: st.stageText, courier: r.courier, courierTracking: r.tracking_no, items: r.items }; });
+        stage: st.stage, stageText: st.stageText, courier: r.courier, courierTracking: r.tracking_no, courierTrackUrl: courierTrackUrl(r.courier, r.tracking_no), items: r.items }; });
   });
 
   /* PDF re-audit: My devices — the laptops this customer actually

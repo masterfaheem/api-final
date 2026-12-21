@@ -1,3 +1,4 @@
+import { courierTrackUrl } from "../lib/courier.js";
 import crypto from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { upgradeOptions } from "../lib/upgradeOptions.js";
@@ -708,7 +709,7 @@ export async function orderRoutes(app: FastifyInstance) {
       items: lines.map((l) => ({ description: l.description, quantity: num(l.quantity), unitPrice: num(l.unit_price), total: num(l.line_total) })),
       subtotal: num(inv.subtotal), discount: num(inv.discount_total), tax: num(inv.tax_total), shipping: num(inv.shipping_total),
       total: num(inv.grand_total), paid: num(inv.paid_amount), balance: num(inv.balance),
-      courier: o.courier ?? null, trackingNo: o.tracking_no ?? null,
+      courier: o.courier ?? null, trackingNo: o.tracking_no ?? null, courierTrackUrl: courierTrackUrl(o.courier, o.tracking_no),
     };
   });
 
@@ -731,6 +732,7 @@ export async function orderRoutes(app: FastifyInstance) {
       `Your order ${o.order_number} has been dispatched`,
       o.courier ? `Courier: ${o.courier}` : null,
       o.tracking_no ? `Tracking number: ${o.tracking_no}` : null,
+      courierTrackUrl(o.courier, o.tracking_no) ? `Track with ${o.courier}: ${courierTrackUrl(o.courier, o.tracking_no)}` : null,
       `Track your order: ${site}/track?code=${encodeURIComponent(tc)}`,
       inv ? `Your bill ${inv.invoice_number}: ${site}/invoice/${encodeURIComponent(tc)}?k=${invoiceKey(tc)}` : null,
       "Thank you for shopping with TechnoX. Reply here if you need anything.",
@@ -790,7 +792,7 @@ export async function orderRoutes(app: FastifyInstance) {
          deadline (null on pre-021 rows). */
       deliveryEta: deliveryEtaFor(o.delivery_city ?? "", o.delivery_option),
       reservationExpiresAt: o.reservation_expires_at ?? null,
-      courier: o.courier, courierTracking: o.tracking_no, city: o.delivery_city, total: Number(o.total) - Number(o.discount) + Number(o.delivery_fee ?? 0), discount: Number(o.discount),
+      courier: o.courier, courierTracking: o.tracking_no, courierTrackUrl: courierTrackUrl(o.courier, o.tracking_no), city: o.delivery_city, total: Number(o.total) - Number(o.discount) + Number(o.delivery_fee ?? 0), discount: Number(o.discount),
       placedAt: o.created_at, shippedAt: o.shipped_at, deliveredAt: o.delivered_at,
       items: items.map((i) => ({ description: i.description, qty: Number(i.quantity), price: Number(i.unit_price) })),
     };
